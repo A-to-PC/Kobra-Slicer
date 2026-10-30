@@ -20,6 +20,8 @@ Everything OrcaSlicer already does — ultra-fast slicing, intelligent support g
 
 Anycubic's own Kobra 3 Max ships with Anycubic Slicer Next, and stock firmware otherwise has no working path to print from a current OrcaSlicer build — this project exists to close that gap. The real story of how it got built, bug by bug, is documented day-by-day in the [Kobra 3 Max Journey](https://github.com/A-to-PC/Kobra-3-Max-Journey).
 
+> ✅ **Real-world reliability:** 40 days of daily use as the maintainer's only slicer — **zero errors. No mid-print halts, no print-head communication errors, nothing.** That includes **30+ hour prints that Anycubic Slicer Next had been failing partway through**. This is the maintainer's own experience on real Kobra 3 Max hardware, not a blanket guarantee for every setup — but it's why this is the only slicer still installed here.
+
 > **Found a bug or got a feature request?** [Open an issue](https://github.com/A-to-PC/Kobra-Slicer/issues) — this fork is actively maintained, and feedback on the Kobra 3 Max print host is especially welcome.
 
 # Main features
