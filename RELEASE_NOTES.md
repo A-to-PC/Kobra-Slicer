@@ -4,6 +4,22 @@
 
 Backlit blends, and what the first test print turned up.
 
+> ### ⚠ Windows is the only tested platform
+>
+> The Windows installer was built, installed and used on a real machine before this release
+> went out. **The macOS and Linux builds are produced by CI and have never been run by anyone.**
+> They compile; that is the entire extent of what is known about them. Nobody involved in this
+> project owns a Mac, and Linux has not been smoke-tested either.
+>
+> They are published because an untested build someone can try beats no build at all — but go
+> in expecting to be the first person to ever launch it. **If you run either one, please say so
+> in an [issue](https://github.com/A-to-PC/Kobra-Slicer/issues) or a
+> [discussion](https://github.com/A-to-PC/Kobra-Slicer/discussions), working or not.** That is
+> the only way either platform ever stops being untested.
+>
+> macOS and Linux artifacts are added to this release as the builds finish, so they may appear
+> an hour or two after the Windows one.
+
 ### Added
 
 - **Backlit (lit from inside).** A checkbox in the Mix panel for a lamp, a shade, or anything
