@@ -31,7 +31,7 @@ hardware this project can test against is a Kobra 3 Max and a Flashforge Creator
 everything else is expected to work rather than confirmed to. If something upstream behaves
 differently here, that is a bug and worth [an issue](https://github.com/A-to-PC/Kobra-Slicer/issues).
 
-> ✅ **Real-world reliability:** 40 days of daily use as the maintainer's only slicer — **zero errors. No mid-print halts, no print-head communication errors, nothing.** That includes **30+ hour prints that Anycubic Slicer Next had been failing partway through**. This is the maintainer's own experience on real Kobra 3 Max hardware, not a blanket guarantee for every setup — but it's why this is the only slicer still installed here.
+> ✅ **Real-world reliability:** daily use as the maintainer's only slicer since 1 October 2026 — **zero errors. No mid-print halts, no print-head communication errors, nothing.** That includes **30+ hour prints that Anycubic Slicer Next had been failing partway through**. This is the maintainer's own experience on real Kobra 3 Max hardware, not a blanket guarantee for every setup — but it's why this is the only slicer still installed here.
 
 > **Found a bug or got a feature request?** [Open an issue](https://github.com/A-to-PC/Kobra-Slicer/issues) — this fork is actively maintained, and feedback on the Kobra 3 Max print host is especially welcome.
 
