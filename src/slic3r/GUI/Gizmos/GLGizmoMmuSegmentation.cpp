@@ -100,8 +100,13 @@ std::vector<Slic3r::MixedBlend> GLGizmoMmuSegmentation::project_blends()
 // opaque filaments alternated are mixed SPATIALLY, so the eye averages
 // radiance and the maths has to happen in linear light. Averaging the sRGB
 // numbers straight gives #808080 for black and white when the part reads
-// nearer #BCBCBC, and Kubelka-Munk -- which is right for translucent walls
-// and is what FullSpectrum uses -- gives #010101, which is nowhere near.
+// nearer #BCBCBC.
+//
+// A BACKLIT blend is a different problem entirely. Light goes through the
+// layers instead of bouncing off them, so the stack behaves as a filter
+// stack rather than as patches side by side, and Kubelka-Munk is the right
+// model -- the dark component dominates and black/white 1:1 goes near-black.
+// Same G-code either way; only the prediction changes.
 ColorRGBA GLGizmoMmuSegmentation::blend_preview_color(const Slic3r::MixedBlend &b,
                                                       const std::vector<ColorRGBA> &physical)
 {
@@ -109,7 +114,8 @@ ColorRGBA GLGizmoMmuSegmentation::blend_preview_color(const Slic3r::MixedBlend &
     hex.reserve(physical.size());
     for (const ColorRGBA &c : physical)
         hex.push_back(encode_color(c));
-    const std::string out = Slic3r::mixed_blend_colour(b, hex, Slic3r::BlendOptics::Opaque);
+    const std::string out = Slic3r::mixed_blend_colour(b, hex,
+        b.backlit ? Slic3r::BlendOptics::Translucent : Slic3r::BlendOptics::Opaque);
     ColorRGBA rgba = decode_color_to_float_array(out);
     rgba.a(1.0f);
     return rgba;
@@ -360,10 +366,15 @@ void GLGizmoMmuSegmentation::render_tooltip_button(float x, float y)
 }
 
 // ORCA
-bool GLGizmoMmuSegmentation::draw_color_button(int idx, std::string id_str, const ColorRGBA& color, ColorRGBA& map_color, bool active, float scale)
+bool GLGizmoMmuSegmentation::draw_color_button(int idx, std::string id_str, const ColorRGBA& color, ColorRGBA& map_color, bool active, float scale, bool show_index)
 {
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    std::string label_id  = std::to_string(idx) + id_str + std::to_string(idx);
+    // ImGui paints everything BEFORE "###" and uses what follows as the id. The
+    // filament swatches pass the filament number as idx and want it shown; a
+    // caller using idx only to stay unique must not, or the raw id ends up
+    // painted on the swatch.
+    std::string label_id  = show_index ? std::to_string(idx) + id_str + std::to_string(idx)
+                                       : id_str + std::to_string(idx);
     ImVec2      pos       = ImGui::GetCursorScreenPos();
     ImVec2      size      = ImVec2(27.f * scale, 27.f * scale);
     ImVec4      color_vec = ImGuiWrapper::to_ImVec4(color);
@@ -555,7 +566,7 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                 if (which) ImGui::SameLine();
                 ColorRGBA sw = (slot >= 1) ? physical[slot - 1] : empty;
                 const std::string bid = (which == 0) ? "###mix_slot_a" : "###mix_slot_b";
-                if (draw_color_button(300 + which, bid, sw, sw, false, scale))
+                if (draw_color_button(300 + which, bid, sw, sw, false, scale, false))
                     ImGui::OpenPopup(which == 0 ? "mix_pick_a" : "mix_pick_b");
                 if (ImGui::IsItemHovered())
                     m_imgui->tooltip(slot >= 1
@@ -589,7 +600,7 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                         // draw_color_button takes its 4th argument by
                         // non-const reference, so it needs its own copy
                         ColorRGBA pc = physical[f-1];
-                        if (draw_color_button(400 + which*20 + int(f), pid,
+                        if (draw_color_button(int(f), pid,
                                               pc, pc, slot == int(f), scale)) {
                             slot = int(f);
                             ImGui::CloseCurrentPopup();
@@ -611,11 +622,12 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     Slic3r::MixedComponent{(unsigned int)m_mix_a, std::max(1, m_mix_wa)});
                 probe.components.push_back(
                     Slic3r::MixedComponent{(unsigned int)m_mix_b, std::max(1, m_mix_wb)});
+                probe.backlit = m_mix_backlit;
             }
             m_imgui->text("=");
             ImGui::SameLine();
             ColorRGBA result = (picked && !same) ? blend_preview_color(probe, physical) : empty;
-            draw_color_button(302, "###mix_result", result, result, false, scale);
+            draw_color_button(302, "###mix_result", result, result, false, scale, false);
             if (ImGui::IsItemHovered())
                 m_imgui->tooltip(picked && !same
                     ? _L("The colour these two will make")
@@ -631,8 +643,9 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                         const int qw = x.components[1].weight;
                         // 2/4 at 1:1 and 2/4 at 1:3 are two different greys,
                         // so the ratio is part of what makes a blend unique
-                        if ((p == m_mix_a && q == m_mix_b && pw == m_mix_wa && qw == m_mix_wb) ||
-                            (p == m_mix_b && q == m_mix_a && pw == m_mix_wb && qw == m_mix_wa))
+                        if (x.backlit == m_mix_backlit &&
+                            ((p == m_mix_a && q == m_mix_b && pw == m_mix_wa && qw == m_mix_wb) ||
+                             (p == m_mix_b && q == m_mix_a && pw == m_mix_wb && qw == m_mix_wa)))
                             dupe = true;
                     }
             const bool room = m_extruders_colors.size() < GLGizmoMmuSegmentation::EXTRUDERS_LIMIT;
@@ -646,6 +659,8 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     nb.name = std::to_string(m_mix_a) + "/" + std::to_string(m_mix_b);
                     if (m_mix_wa != 1 || m_mix_wb != 1)
                         nb.name += " " + std::to_string(m_mix_wa) + ":" + std::to_string(m_mix_wb);
+                    if (m_mix_backlit)
+                        nb.name += " lit";
                     ConfigOptionStrings *o = pb->project_config
                         .option<ConfigOptionStrings>("mixed_filament_defs", true);
                     o->values.push_back(Slic3r::mixed_blend_to_string(nb));
@@ -654,6 +669,7 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     m_selected_extruder_idx = int(m_extruders_colors.size()) - 1;
                     m_mix_a = m_mix_b = 0;
                     m_mix_wa = m_mix_wb = 1;
+                    m_mix_backlit = false;
                 }
             }
             if (ImGui::IsItemHovered()) {
@@ -670,6 +686,19 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                 else if (!room)  tip = _u8L("No painted slots left: 16 including the real filaments.");
                 m_imgui->tooltip(from_u8(tip), max_tooltip_width);
             }
+
+            // Backlit. Only the PREDICTION changes -- the layers alternate
+            // identically either way -- so this is safe to toggle at any time
+            // and can never affect a slice.
+            m_imgui->bbl_checkbox(_L("Backlit (lit from inside)"), m_mix_backlit);
+            if (ImGui::IsItemHovered())
+                m_imgui->tooltip(_L("For a lamp, shade or anything with an LED inside. "
+                                    "Light passes THROUGH the layers instead of reflecting "
+                                    "off them, so the darker filament dominates and the "
+                                    "swatch is predicted differently. Changes the preview "
+                                    "only, never the G-code. Needs thin or translucent "
+                                    "walls to show -- a solid black filament passes no "
+                                    "light at all."), max_tooltip_width);
 
             // take the most recent one back off, for when one gets made by mistake
             if (!have.empty()) {

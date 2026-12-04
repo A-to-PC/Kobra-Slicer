@@ -67,8 +67,16 @@ struct MixedBlend
     std::string name;             // what the swatch is called
     std::string display_colour;   // predicted blend colour, "#RRGGBB"
 
+    // Lit from INSIDE rather than viewed by reflected light. Changes only the
+    // predicted swatch colour, never the G-code -- the layers alternate the
+    // same either way. See the BlendOptics note at the foot of this file: a
+    // backlit stack is a filter stack, so the dark component dominates, and
+    // black/white 1:1 reads near-black rather than near-#BCBCBC.
+    bool backlit = false;
+
     bool operator==(const MixedBlend &o) const
-        { return components == o.components && pattern == o.pattern; }
+        { return components == o.components && pattern == o.pattern
+              && backlit == o.backlit; }
 };
 
 // Even distribution, not blocking. For 1:2, blocking gives A B B and this
@@ -148,6 +156,11 @@ public:
     //     "1,2;1,1;;1/2"            an even blend of filaments 1 and 2
     //     "1,3;1,2;;dark"           one layer of 1 to two of 3
     //     "1,2;1,1;1112;quarter"    an explicit cadence instead of weights
+    //     "1,2;1,1;;shade;1"        the same, flagged backlit
+    //
+    // The backlit flag is a fifth field, added after v1.2.0. It is optional in
+    // both directions: a file without it loads as not-backlit, and a build
+    // that predates it ignores the extra field rather than failing the row.
     //
     // Text on purpose. It is legible in a saved project, it diffs, and a
     // person can fix one by hand. Rows that do not parse are DROPPED rather

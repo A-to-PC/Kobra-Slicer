@@ -138,7 +138,11 @@ private:
     void init_model_triangle_selectors();
 
     // ORCA
-    bool draw_color_button(int idx, std::string id_str, const ColorRGBA& color, ColorRGBA& map_color, bool active, float scale);
+    // show_index: the swatch paints `idx` on itself as its visible label, which
+    // is what the filament swatches want -- idx is the filament number there.
+    // A caller passing idx purely as a unique widget id must pass false, or the
+    // id is painted on the button.
+    bool draw_color_button(int idx, std::string id_str, const ColorRGBA& color, ColorRGBA& map_color, bool active, float scale, bool show_index = true);
 
     // Blends: colours made by alternating layers between loaded filaments.
     // They live at the end of m_extruders_colors, so m_blend_count says how
@@ -151,6 +155,7 @@ private:
     int    m_mix_b { 0 };
     int    m_mix_wa { 1 };  // layers per cycle each side owns
     int    m_mix_wb { 1 };
+    bool   m_mix_backlit { false };  // predict for light THROUGH, not light off
 
     // BBS
     void update_triangle_selectors_colors();

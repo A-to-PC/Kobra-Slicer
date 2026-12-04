@@ -20,6 +20,17 @@ Everything OrcaSlicer already does — ultra-fast slicing, intelligent support g
 
 Anycubic's own Kobra 3 Max ships with Anycubic Slicer Next, and stock firmware otherwise has no working path to print from a current OrcaSlicer build — this project exists to close that gap. The real story of how it got built, bug by bug, is documented day-by-day in the [Kobra 3 Max Journey](https://github.com/A-to-PC/Kobra-3-Max-Journey).
 
+**Nothing has been taken out of OrcaSlicer.** This fork only adds: printers first, then features
+on top. Every Anycubic-specific change is gated in code so it applies to Anycubic printers only,
+and every other vendor's profiles, settings and behaviour are left exactly as upstream ships
+them. If you run a Bambu, Prusa, Elegoo or anything else, you lose nothing by using this — you
+simply gain the blended-colour tool, and the Anycubic support sits there unused.
+
+The one honest caveat: "unchanged" is a statement about the code, not about testing. The only
+hardware this project can test against is a Kobra 3 Max and a Flashforge Creator 5 Pro, so
+everything else is expected to work rather than confirmed to. If something upstream behaves
+differently here, that is a bug and worth [an issue](https://github.com/A-to-PC/Kobra-Slicer/issues).
+
 > ✅ **Real-world reliability:** 40 days of daily use as the maintainer's only slicer — **zero errors. No mid-print halts, no print-head communication errors, nothing.** That includes **30+ hour prints that Anycubic Slicer Next had been failing partway through**. This is the maintainer's own experience on real Kobra 3 Max hardware, not a blanket guarantee for every setup — but it's why this is the only slicer still installed here.
 
 > **Found a bug or got a feature request?** [Open an issue](https://github.com/A-to-PC/Kobra-Slicer/issues) — this fork is actively maintained, and feedback on the Kobra 3 Max print host is especially welcome.
@@ -64,6 +75,45 @@ ratios are two different shades and can both exist at once. The limit on any one
 painted states, so four real filaments leaves twelve blend slots.
 
 Blends are saved in the project and travel in the 3MF, so a painted model reopens intact.
+
+### It does not just make grey
+
+Black and white alternated is not only a mid-tone. Printed at 0.2 mm and viewed **at a glancing
+angle — around 50° — it reads as shiny brushed metal**, not as grey at all. Two things combine:
+black PLA's reflectance climbs steeply toward grazing incidence, so those bands become specular
+highlights rather than reading black, while the white bands stay diffusely bright. High specular
+with the diffuse colour suppressed is what the eye calls metal. On top of that, the layer lines
+are parallel bands of alternating reflectance — the same optical structure that makes brushed
+aluminium look the way it does.
+
+It is directional. Face-on the same surface is grey; at a glancing angle it is silver, and it
+flips as you walk past. That makes it something to design for: orient a surface to be *seen*
+obliquely and it reads chrome, with no metallic filament and no paint.
+
+### Shading with ratios
+
+Each pair is a ramp, not a single colour. Black and white at every available ratio:
+
+| white:black | predicted |
+|---|---|
+| 5:1 | `#EBEBEB` |
+| 4:1 | `#E7E7E7` |
+| 3:1 | `#E1E1E1` |
+| 2:1 | `#D5D5D5` |
+| 1:1 | `#BCBCBC` |
+| 1:2 | `#9C9C9C` |
+| 1:3 | `#898989` |
+| 1:4 | `#7C7C7C` |
+| 1:5 | `#717171` |
+
+Stacked up a vertical wall that is a gradient off two filaments, with no third colour loaded.
+
+**Note how it is distributed, because it decides which pair to use.** The ramp is strongly
+light-biased: the darkest reachable blend is `#717171`, and below that there is nothing until
+solid black at `#000000`. One white layer in six still throws back a lot of light. The top of
+the table is crowded too — 5:1, 4:1 and 3:1 are within ten levels of each other and hard to tell
+apart. So black-and-white is the right pair for a single mid-tone and the wrong one for a smooth
+gradient; pair black with a **mid-grey** instead and the ramp spreads evenly across the dark half.
 
 ### What it costs
 

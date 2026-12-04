@@ -1,5 +1,87 @@
 # Kobra Slicer — Release Notes
 
+## v1.2.1 — 04/12/2026
+
+Backlit blends, and what the first test print turned up.
+
+### Added
+
+- **Backlit (lit from inside).** A checkbox in the Mix panel for a lamp, a shade, or anything
+  with an LED behind it. Light passing *through* alternating layers behaves completely
+  differently from light bouncing off them: the stack acts as a filter stack rather than as
+  patches side by side, so the darker filament dominates and black/white 1:1 predicts near-black
+  instead of near-`#BCBCBC`. Ticking the box switches the swatch to that model.
+
+  **It changes the prediction only.** The layers alternate identically either way, so the flag
+  cannot alter a slice — there is a test that checks exactly that on every layer. The setting is
+  saved per blend and travels in the 3MF, so one model can carry a lit shade and a solid base.
+
+  Needs thin or translucent walls to mean anything. Solid black passes no light at all; natural,
+  amber, red and green are the useful ones.
+
+### Found on the first test print
+
+- **Black and white alternated is not just grey — at a glancing angle it reads as brushed
+  metal.** At roughly 50° the black bands turn specular (reflectance climbs steeply toward
+  grazing incidence) while the white stays diffusely bright, and the layer lines supply the
+  parallel-groove structure that makes brushed aluminium look the way it does. Face-on the same
+  surface is grey. It flips as you walk past, so it is something to design for rather than a
+  curiosity. Documented in the README.
+
+- **A ratio ramp is strongly light-biased.** The darkest blend reachable from black and white is
+  `#717171`, with nothing between that and solid black, and the light end bunches badly. Full
+  table in the README. Black-and-white is the right pair for one mid-tone and the wrong one for
+  a gradient — pair black with a mid-grey for that.
+
+### Fixed
+
+- **The Mix panel painted raw widget ids on its colour swatches.** The two slots showed `300`
+  and `301`, and the result swatch `302`. The shared swatch control paints its index as a label
+  — correct for the filament swatches, where the index *is* the filament number — but the Mix
+  widgets pass an index purely to stay unique, so the id landed on the button. Present in
+  v1.2.0.
+
+- **The filament picker showed the wrong numbers.** Opening a Mix slot listed the loaded
+  filaments as `401`, `402`, `403`, `404` instead of 1 to 4. Worse than the above, being wrong
+  information rather than obvious nonsense. Also present in v1.2.0.
+
+### Installing
+
+Everything here is **unsigned**. Code signing costs money per year on both Windows and macOS,
+and this is free software from a one-person fork. Nothing is wrong with the download — but each
+OS complains in its own way, and macOS complains misleadingly, so here is how to get past all
+three.
+
+**Windows** — SmartScreen shows *"Windows protected your PC"*. Click **More info**, then
+**Run anyway**. That is the whole of it.
+
+**macOS** — the message you may get is *"KobraSlicer is damaged and can't be opened. You should
+move it to the Bin."* **It is not damaged.** That is simply what macOS says about an unsigned,
+un-notarised app that arrived with a quarantine flag, and binning it is exactly the wrong move.
+Either right-click the app and choose **Open** (rather than double-clicking), or clear the flag
+from Terminal:
+
+    xattr -dr com.apple.quarantine /Applications/KobraSlicer.app
+
+If it still refuses, go to **System Settings → Privacy & Security**, scroll to the bottom, and
+press **Open Anyway** next to the blocked app. The build is universal, so it runs natively on
+both Apple Silicon and Intel.
+
+**Linux** — the AppImage needs to be made executable first:
+
+    chmod +x KobraSlicer-*.AppImage
+    ./KobraSlicer-*.AppImage
+
+On Ubuntu 22.04 and newer you may get `dlopen(): error loading libfuse.so.2`. AppImages need
+FUSE 2, which recent Ubuntu dropped. Either install it —
+
+    sudo apt install libfuse2        # libfuse2t64 on Ubuntu 24.04
+
+— or skip FUSE entirely and let the AppImage unpack itself:
+
+    ./KobraSlicer-*.AppImage --appimage-extract-and-run
+
+
 ## v1.2.0 — 04/12/2026
 
 Blended colours: paint a region with a colour the printer does not physically have.

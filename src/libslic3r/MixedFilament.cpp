@@ -279,7 +279,11 @@ std::string mixed_blend_to_string(const MixedBlend &b)
         ids += std::to_string(b.components[i].filament_id);
         wts += std::to_string(b.components[i].weight);
     }
-    return ids + ";" + wts + ";" + b.pattern + ";" + b.name;
+    // The backlit field is written ONLY when set. A blend that is not backlit
+    // serialises exactly as it did in v1.2.0, so upgrading does not rewrite
+    // every row in an existing project, and the diff on a saved file shows
+    // only what actually changed.
+    return ids + ";" + wts + ";" + b.pattern + ";" + b.name + (b.backlit ? ";1" : "");
 }
 
 bool mixed_blend_from_string(const std::string &row, MixedBlend &out)
@@ -310,6 +314,7 @@ bool mixed_blend_from_string(const std::string &row, MixedBlend &out)
     }
     if (f.size() > 2) b.pattern = trim(f[2]);
     if (f.size() > 3) b.name    = trim(f[3]);
+    if (f.size() > 4) b.backlit = (trim(f[4]) == "1");
     if (b.name.empty()) {
         for (size_t i = 0; i < b.components.size(); ++i) {
             if (i) b.name += "/";

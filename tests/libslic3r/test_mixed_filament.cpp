@@ -275,3 +275,85 @@ TEST_CASE("A blend naming a filament that is not loaded does not crash",
     j.components = {MixedComponent{1, 1}, MixedComponent{2, 1}};
     CHECK(mixed_blend_colour(j, junk, BlendOptics::Opaque) == "#808080");
 }
+
+// ---------------------------------------------------------------------------
+// Backlit blends, added v1.2.1
+//
+// The flag is a PREDICTION flag. It must never reach the G-code: a blend lit
+// from inside alternates exactly as one viewed by reflected light, and the
+// first test below is the one that matters.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Backlit changes the predicted colour and NOTHING else", "[MixedFilament]")
+{
+    MixedFilaments off, on;
+    MixedBlend b;
+    b.components = {MixedComponent{1, 1}, MixedComponent{2, 1}};
+    off.blends.push_back(b);
+    b.backlit = true;
+    on.blends.push_back(b);
+
+    // identical resolution on every layer, which is what the slicer uses
+    for (int layer = -2; layer < 40; ++layer)
+        CHECK(off.resolve(3, 2, layer) == on.resolve(3, 2, layer));
+    for (int perim = 0; perim < 4; ++perim)
+        CHECK(off.resolve_perimeter(3, 2, 7, perim) == on.resolve_perimeter(3, 2, 7, perim));
+}
+
+TEST_CASE("Backlit black and white goes dark, reflective does not", "[MixedFilament]")
+{
+    const std::vector<std::string> fil = {"#000000", "#FFFFFF"};
+    MixedBlend b;
+    b.components = {MixedComponent{1, 1}, MixedComponent{2, 1}};
+
+    const std::string lit  = mixed_blend_colour(b, fil, BlendOptics::Translucent);
+    const std::string refl = mixed_blend_colour(b, fil, BlendOptics::Opaque);
+
+    const int l = std::stoi(lit.substr(1, 2), nullptr, 16);
+    const int r = std::stoi(refl.substr(1, 2), nullptr, 16);
+    CHECK(r > 150);          // reflective lands near #BCBCBC
+    CHECK(l < 40);           // through a filter stack the black dominates
+    CHECK(l < r);
+}
+
+TEST_CASE("The backlit flag survives a save and reload", "[MixedFilament]")
+{
+    MixedBlend b;
+    b.components = {MixedComponent{2, 1}, MixedComponent{4, 3}};
+    b.name    = "shade";
+    b.backlit = true;
+
+    MixedBlend back;
+    REQUIRE(mixed_blend_from_string(mixed_blend_to_string(b), back));
+    CHECK(back.backlit);
+    CHECK(back.components == b.components);
+    CHECK(back.name == "shade");
+    CHECK(back == b);
+
+    b.backlit = false;
+    REQUIRE(mixed_blend_from_string(mixed_blend_to_string(b), back));
+    CHECK_FALSE(back.backlit);
+}
+
+TEST_CASE("A v1.2.0 project without the field loads as not backlit", "[MixedFilament]")
+{
+    MixedBlend b;
+    REQUIRE(mixed_blend_from_string("2,4;1,1;;2/4", b));
+    CHECK_FALSE(b.backlit);
+    CHECK(b.components.size() == 2);
+    CHECK(b.name == "2/4");
+
+    // and a row from some future build with more fields still parses
+    MixedBlend f;
+    REQUIRE(mixed_blend_from_string("2,4;1,1;;2/4;1;something;else", f));
+    CHECK(f.backlit);
+}
+
+TEST_CASE("Two blends of the same pair differing only in backlit are not equal",
+          "[MixedFilament]")
+{
+    MixedBlend a, b;
+    a.components = b.components = {MixedComponent{1, 1}, MixedComponent{2, 1}};
+    b.backlit = true;
+    CHECK_FALSE(a == b);
+}

@@ -12,7 +12,7 @@
 ; Kept in step with KOBRA_SLICER_VERSION in version.inc BY HAND -- this script
 ; does not read it, so bumping one without the other ships an installer that
 ; disagrees with the app it installs.
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.2.1"
 #define MyAppPublisher "A to PC"
 #define MyAppURL "https://github.com/A-to-PC/Kobra-Slicer"
 #define MyAppExeName "kobra-slicer.exe"

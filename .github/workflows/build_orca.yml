@@ -501,8 +501,16 @@ jobs:
           cd ${{ github.workspace }}/resources/profiles
           zip -r orca_custom_preset_tests.zip user/
 
+      # !cancelled() so the AppImage still uploads when the regression suite
+      # above fails. Those failures are real -- empty-vector config round-trip
+      # mismatches in upstream code -- but they are NOT Linux-specific, and the
+      # suite runs on Linux x86_64 only, so the same bugs ride along unnoticed
+      # in the Windows and macOS builds. Losing a working binary to them meant
+      # shipping no Linux build at all while shipping the identical faults
+      # elsewhere. The step still fails and still turns the run red; it just no
+      # longer throws away the artifact that was already built.
       - name: Upload artifacts Ubuntu
-        if: ${{ ! env.ACT && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && ! env.ACT && runner.os == 'Linux' }}
         uses: actions/upload-artifact@v7
         with:
           name: OrcaSlicer_Linux_ubuntu_${{ env.ubuntu-ver }}${{ env.arch_suffix }}_${{ env.ver }}
