@@ -6,6 +6,7 @@
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/MixedFilament.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/Geometry/ConvexHull.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
@@ -2253,7 +2254,7 @@ void GLCanvas3D::render_thumbnail(ThumbnailData &           thumbnail_data,
         shader = wxGetApp().get_shader("flat");
     else
         shader = wxGetApp().get_shader("thumbnail");
-    std::vector<ColorRGBA> colors = wxGetApp().plater()->get_extruders_colors();
+    std::vector<ColorRGBA> colors = wxGetApp().plater()->get_extruders_colors_with_blends();
     switch (OpenGLManager::get_framebuffers_type())
     {
     case OpenGLManager::EFramebufferType::Arb:
@@ -2578,8 +2579,24 @@ void GLCanvas3D::reload_scene(bool refresh_immediately, bool force_full_scene_re
             if (!model_volume.is_model_part())
                 continue;
 
+            // Blends occupy painted states ABOVE the filament count, so the
+            // ceiling has to include them. Without this, every blended region
+            // is wiped to unpainted on the next scene refresh -- and this runs
+            // on EVERY refresh, not just when something changed, so it would
+            // happen almost immediately and look like the paint never took.
             unsigned int filaments_count = (unsigned int)dynamic_cast<const ConfigOptionStrings*>(m_config->option("filament_colour"))->values.size();
-            model_volume.update_extruder_count(filaments_count);
+            // Read the blends from the PROJECT CONFIG, which is where the
+            // paint tool writes them -- NOT from m_config. The plater's config
+            // is built from a fixed whitelist of keys and does not carry this
+            // one, so m_config->option() returned nullptr, blend_slots was 0,
+            // and this clamp wiped every blended region the instant the scene
+            // refreshed. Which is the instant you click Done in the paint tool.
+            unsigned int blend_slots = 0;
+            if (const PresetBundle *pb = wxGetApp().preset_bundle)
+                if (const ConfigOptionStrings *mf =
+                        pb->project_config.option<ConfigOptionStrings>("mixed_filament_defs"))
+                    blend_slots = (unsigned int)MixedFilaments::from_config(mf->values).size();
+            model_volume.update_extruder_count(filaments_count + blend_slots);
         }
     }
 

@@ -1,5 +1,111 @@
 # Kobra Slicer — Release Notes
 
+## v1.2.0 — 04/12/2026
+
+Blended colours: paint a region with a colour the printer does not physically have.
+
+### Added
+
+- **Mix, in the paint tool.** Open the colour painting gizmo and under the filament swatches
+  there is a **Mix two filaments** panel. Click the first box and choose a filament, click the
+  second and choose another, and the swatch between them shows the colour you will actually
+  get. Press **Mix** and it joins the row as a new swatch, already selected, ready to paint
+  with. **Undo last mix** takes the most recent one back off.
+
+- **Ratios, 1 to 5 a side.** Each filament in a blend owns a number of layers per cycle. 1:1
+  alternates every layer; 1:3 gives one layer of the first to three of the second, a quarter
+  tone rather than a half. The same pair at two different ratios are two different colours and
+  both can exist at once.
+
+- **Four filaments become ten colours, and a great many shades.** Ten is the number of
+  distinct COLOURS: the four solids plus the six pairs. The ratios do not add colours — 2/4 at
+  1:1, 1:2 and 1:3 are all black-and-white — they add TONE within each of those ten. One pair
+  gives nineteen usable ratios, so each of the six is a ramp rather than a single value.
+
+  The limit on any one model is the painted-state ceiling: 16 states, so four real filaments
+  leaves twelve blend slots. Those twelve can be six different colours, or six shades of one,
+  or any mix. Shading a single surface wants the latter.
+
+- Blends are saved in the project and travel in the 3MF (`mixed_filament_defs`), so a painted
+  model reopens with its blends intact.
+
+### How it works, and what it costs
+
+A blend prints by alternating layers between its two filaments. On a multi-toolhead machine
+that is close to free, because each colour has its own nozzle and a change is a mechanical
+swap rather than a purge.
+
+Measured on a 6h36m four-colour print, 477 layers:
+
+| | no blend | one blended region | two blended regions |
+|---|---|---|---|
+| time | 6h 35m 54s | 6h 38m 54s | **6h 37m 47s** |
+| filament | 82.34 g | 83.45 g | 83.90 g |
+| tool changes | 688 | **688** | 691 |
+
+One blended region cost three minutes — 0.76% — and **not one extra tool change**: both of its
+components were already in use on those layers, so it simply took a different one of the tools
+the layer was already visiting.
+
+**Two blended regions came out faster than one.** The second sits on the same layers in the
+same two colours, so one visit now serves both instead of the tool returning for a second trip.
+The cost of a blend is not the alternation; it is introducing a colour to a layer that was not
+already using it.
+
+And on a full plate it all but disappears. Four copies of the same model, every shoe blended
+grey instead of a solid colour:
+
+| | solid colour | blended grey |
+|---|---|---|
+| time | 17h 24m | 17h 22m |
+| filament | 221.72 g | **222.15 g** |
+| tool changes | 688 | 692 |
+
+**0.43 g — under a fifth of one percent** — and a time difference of two minutes in 17 hours,
+which is well inside the error of the slicer's own estimate and should not be read as a saving.
+The breakdown says where the 0.43 g went: the model is 106.45 g against 106.41 g, i.e. the same,
+and the whole difference is prime tower. **Printing a region in a blended colour costs the same
+as printing it solid.**
+
+With four multi-coloured parts on the bed, every layer is already visiting every tool, so a
+blended region asks for nothing new. The worst case for a blend is one blended region on an
+otherwise single-colour part; the fuller the plate, the closer the cost runs to nothing.
+
+### Know before you use it
+
+- **Blends read best on vertical walls, and separate as a surface tilts.** A vertical wall shows
+  only each layer's own height, so at 0.2 mm the components are too fine to tell apart and the
+  eye merges them. As the surface tilts, each layer steps outward and exposes a band of its top
+  surface instead, roughly `layer height / cos(angle from vertical)` wide — 0.28 mm at 45°,
+  0.40 mm at 60°, 0.77 mm at 75°. Past about 60° the individual colours start to read as bands
+  rather than a blend, and on a flat top the blend is gone entirely: that face is whichever
+  component printed last. Confirmed on the first test print — the near-vertical part of a boot
+  read as grey while the rounded toe showed distinct layers.
+
+  **Halving the layer height halves every one of those numbers.** At 0.1 mm a surface that
+  separates at 60° holds to about 75°. Curved or organic work wants finer layers; a flat-sided
+  part is fine at 0.2 mm.
+
+- **The swatch colour is predicted, not measured.** Two opaque filaments alternated are mixed
+  by eye, not by pigment, so the prediction averages in linear light — black and white come out
+  near `#BCBCBC`. That is the right physics for opaque filament at normal wall thickness. For
+  thin or translucent walls, where light passes through one layer into the next, the answer is
+  different and much darker. Trust a printed swatch over the preview.
+
+- **Single-nozzle multi-material machines are the wrong hardware for this** — which includes
+  the Kobra 3 Max with an ACE Pro. There, every colour shares one nozzle, so each alternation
+  is a real filament change and a purge. The 240-odd changes that cost three minutes on four
+  toolheads would be hundreds of grams of waste and hours of time. **The feature is still
+  available on those printers** — it is your filament — but the Mix panel says so plainly
+  before you use it.
+
+
+### Note
+
+v1.1.0 shipped without an entry here. This file jumps from 1.0.1 to 1.2.0 for that reason, not
+because a version was skipped.
+
+
 ## v1.0.1 — 03/10/2026
 
 Small fix, no behaviour change for existing Kobra 3 Max users.

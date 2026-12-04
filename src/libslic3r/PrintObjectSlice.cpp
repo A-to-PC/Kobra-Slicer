@@ -9,6 +9,7 @@
 #include "Layer.hpp"
 #include "MultiMaterialSegmentation.hpp"
 #include "Print.hpp"
+#include "MixedFilament.hpp"
 //BBS
 #include "ShortestPath.hpp"
 #include "libslic3r/Feature/Interlocking/InterlockingGenerator.hpp"
@@ -884,6 +885,16 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
             auto         it_layer_range = layer_range_first(layer_ranges, z);
             // BBS
             const size_t num_extruders = print_object.print()->config().filament_diameter.size();
+            // Blends are painted states ABOVE the real filament count. This is
+            // where they stop being a virtual colour and become a real tool:
+            // for each layer, every blend's polygons are folded into whichever
+            // physical filament its cadence picks for THAT layer. Alternate
+            // layers therefore land on alternate tools, which is the whole
+            // trick. Done here because this is the last place the layer index
+            // and the painted id exist together -- by ToolOrdering the layer
+            // is gone, and by the G-code writer so is the blend.
+            const MixedFilaments mixed = MixedFilaments::from_config(
+                print_object.print()->config().mixed_filament_defs.values);
 
             struct ByExtruder {
                 ExPolygons  expolygons;
@@ -906,6 +917,23 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                 by_extruder.assign(num_extruders, ByExtruder());
                 by_region.assign(layer.region_count(), ByRegion());
                 bool layer_split = false;
+                // Fold the blend slots down onto real tools first, so the loop
+                // below sees nothing but physical filaments.
+                if (!mixed.empty()) {
+                    std::vector<ExPolygons> &slots = segmentation[layer_id];
+                    for (size_t s = num_extruders; s < slots.size(); ++ s) {
+                        if (slots[s].empty())
+                            continue;
+                        const unsigned int phys = mixed.resolve((unsigned int)(s + 1),
+                                                                num_extruders, int(layer_id));
+                        // resolve() never returns a tool the machine has not
+                        // got, but this slicing loop would index out of bounds
+                        // if it ever did, so do not take that on trust.
+                        if (phys >= 1 && phys <= num_extruders)
+                            append(slots[phys - 1], std::move(slots[s]));
+                        slots[s].clear();
+                    }
+                }
                 for (size_t extruder_id = 0; extruder_id < num_extruders; ++ extruder_id) {
                     ByExtruder &region = by_extruder[extruder_id];
                     append(region.expolygons, std::move(segmentation[layer_id][extruder_id]));

@@ -56,6 +56,7 @@
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/MixedFilament.hpp"
 #include "libslic3r/SLA/Hollowing.hpp"
 #include "libslic3r/SLA/SupportPoint.hpp"
 #include "libslic3r/SLA/ReprojectPointsOnMesh.hpp"
@@ -16603,6 +16604,22 @@ void Plater::on_filament_change(size_t filament_idx)
 }
 
 // BBS.
+// How many blend slots are defined for this project? Painted states run
+// 1..num_filaments for the real tools and then one per blend above that, so
+// the painted-state clamp has to be told the TOTAL. Give it the filament
+// count alone and it wipes every blend region to unpainted the next time it
+// runs -- see TriangleSelector.cpp, where anything above the limit becomes
+// EnforcerBlockerType::NONE behind an assert that only fires in a debug build.
+static size_t mixed_blend_count()
+{
+    const PresetBundle *pb = wxGetApp().preset_bundle;
+    if (pb == nullptr)
+        return 0;
+    const ConfigOptionStrings *o =
+        pb->project_config.option<ConfigOptionStrings>("mixed_filament_defs");
+    return (o == nullptr) ? 0 : MixedFilaments::from_config(o->values).size();
+}
+
 void Plater::on_filament_count_change(size_t num_filaments)
 {
     // only update elements in plater
@@ -16617,9 +16634,10 @@ void Plater::on_filament_count_change(size_t num_filaments)
         part_plate->update_first_layer_print_sequence(num_filaments);
     }
 
+    const size_t blend_slots = mixed_blend_count();
     for (ModelObject* mo : wxGetApp().model().objects) {
         for (ModelVolume* mv : mo->volumes) {
-            mv->update_extruder_count(num_filaments);
+            mv->update_extruder_count(num_filaments + blend_slots);
         }
     }
 }
@@ -16678,6 +16696,38 @@ void Plater::on_filaments_delete(size_t num_filaments, size_t filament_id, int r
                 item.extruder--;
         }
     }
+}
+
+// The real filament colours with the project's BLENDS appended, in the same
+// order the painted states use: 1..n are tools, n+1.. are blends.
+//
+// The 3D scene colours a painted region by looking its state up in this list.
+// Given only the real colours it falls off the end for any blend and draws it
+// in filament 1's colour -- which looks exactly like the paint reverting the
+// moment you leave the paint tool, because that is what you see.
+std::vector<Slic3r::ColorRGBA> Plater::get_extruders_colors_with_blends()
+{
+    std::vector<Slic3r::ColorRGBA> out = this->get_extruders_colors();
+    const PresetBundle *pb = wxGetApp().preset_bundle;
+    if (pb == nullptr)
+        return out;
+    const ConfigOptionStrings *o =
+        pb->project_config.option<ConfigOptionStrings>("mixed_filament_defs");
+    if (o == nullptr)
+        return out;
+
+    std::vector<std::string> hex;
+    hex.reserve(out.size());
+    for (const Slic3r::ColorRGBA &c : out)
+        hex.push_back(encode_color(c));
+
+    for (const Slic3r::MixedBlend &b : Slic3r::MixedFilaments::from_config(o->values).blends) {
+        Slic3r::ColorRGBA rgba = decode_color_to_float_array(
+            Slic3r::mixed_blend_colour(b, hex, Slic3r::BlendOptics::Opaque));
+        rgba.a(1.0f);
+        out.push_back(rgba);
+    }
+    return out;
 }
 
 std::vector<Slic3r::ColorRGBA> Plater::get_extruders_colors()

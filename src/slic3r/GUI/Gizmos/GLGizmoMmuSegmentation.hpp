@@ -2,6 +2,7 @@
 #define slic3r_GLGizmoMmuSegmentation_hpp_
 
 #include "GLGizmoPainterBase.hpp"
+#include "libslic3r/MixedFilament.hpp"
 #include "slic3r/GUI/I18N.hpp"
 
 namespace Slic3r::GUI {
@@ -138,6 +139,18 @@ private:
 
     // ORCA
     bool draw_color_button(int idx, std::string id_str, const ColorRGBA& color, ColorRGBA& map_color, bool active, float scale);
+
+    // Blends: colours made by alternating layers between loaded filaments.
+    // They live at the end of m_extruders_colors, so m_blend_count says how
+    // many of the swatches are blends rather than real tools.
+    static std::vector<Slic3r::MixedBlend> project_blends();
+    static ColorRGBA blend_preview_color(const Slic3r::MixedBlend &b,
+                                         const std::vector<ColorRGBA> &physical);
+    size_t m_blend_count { 0 };
+    int    m_mix_a { 0 };   // 0 = empty, waiting to be filled
+    int    m_mix_b { 0 };
+    int    m_mix_wa { 1 };  // layers per cycle each side owns
+    int    m_mix_wb { 1 };
 
     // BBS
     void update_triangle_selectors_colors();

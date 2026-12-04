@@ -2487,6 +2487,18 @@ void PrintConfigDef::init_fff_params()
     def->mode    = comDevelop;
     def->set_default_value(new ConfigOptionInts{0});
 
+    // Blends: colours the machine does not physically have, made by printing
+    // alternate layers in two or more that it does. One row per blend --
+    // "components;weights;pattern;name" -- parsed by Slic3r::MixedFilaments.
+    // Stored in the PROJECT config so a blend travels with the 3MF, exactly
+    // like filament_map below.
+    def = this->add("mixed_filament_defs", coStrings);
+    def->label = L("Mixed filament definitions");
+    def->tooltip = L("Blended colours made by alternating layers between two or "
+                     "more loaded filaments. One per line.");
+    def->mode = comDevelop;
+    def->set_default_value(new ConfigOptionStrings{});
+
     def = this->add("filament_map", coInts);
     def->label = L("Filament map to extruder");
     def->tooltip = L("Filament map to extruder.");

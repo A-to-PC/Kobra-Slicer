@@ -1331,6 +1331,11 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBools,               filament_soluble))
     ((ConfigOptionStrings,             filament_ids))
     ((ConfigOptionStrings,             filament_colour))
+    // Blends: colours made by alternating layers between loaded filaments.
+    // Declared here as well as in PrintConfig.cpp because the slicing core
+    // reads it from the STATIC config, which only has storage for members
+    // declared in this list.
+    ((ConfigOptionStrings,             mixed_filament_defs))
     ((ConfigOptionStrings,             filament_vendor))
     ((ConfigOptionBools,               filament_is_support))
     ((ConfigOptionInts,                filament_printable))

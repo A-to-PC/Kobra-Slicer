@@ -41,9 +41,91 @@ Added by this fork:
 
 - **A real Anycubic Kobra 3 Max print host** — upload-and-print over the printer's own local MQTT protocol, built from genuine captured traffic, not guesswork.
 - **Anycubic Kobra 3 Max / Kobra S1 Max / Kobra X profiles**, including real ACE Pro tray selection.
+- **Blended colours** — paint a region with a colour your printer hasn't physically got, made by
+  alternating layers between two of the filaments it has. Four filaments become ten colours, each
+  with a range of shades. See below.
 - Multi-manufacturer support (Bambu, Elegoo, and every other vendor's profiles) is expected to keep working unchanged — every Anycubic-specific addition is gated in code to only affect Anycubic printers — but is not yet tested against real hardware beyond the Kobra 3 Max, since that's the only printer this project has to test with.
 
+# Blended colours
+
+Four loaded filaments give you four colours. This fork lets you paint with a fifth, sixth or
+tenth: a **blend**, printed by alternating layers between two of the filaments you already have.
+Black and white on alternate layers reads as grey.
+
+Open the colour painting tool and there is a **Mix two filaments** panel under the swatches.
+Click the first box and pick a filament, click the second and pick another, and the swatch
+between them shows the colour you will get before you commit. Press **Mix** and it joins the row,
+ready to paint with like any other colour.
+
+**Ten colours, and many shades of each.** Ten is the count of distinct colours — four solids plus
+the six pairs. Ratios from 1 to 5 a side then set the *tone* within each: 1:1 alternates every
+layer, 1:3 gives one layer of the first filament to three of the second. The same pair at two
+ratios are two different shades and can both exist at once. The limit on any one model is 16
+painted states, so four real filaments leaves twelve blend slots.
+
+Blends are saved in the project and travel in the 3MF, so a painted model reopens intact.
+
+### What it costs
+
+On a multi-toolhead machine, very little — each colour has its own nozzle, so a change is a
+mechanical swap rather than a purge. Measured on a 6h36m four-colour print:
+
+| | no blend | one blended region | two blended regions |
+|---|---|---|---|
+| time | 6h 35m 54s | 6h 38m 54s | 6h 37m 47s |
+| filament | 82.34 g | 83.45 g | 83.90 g |
+| tool changes | 688 | 688 | 691 |
+
+Two blended regions came out **faster than one**, because the second sits on the same layers in
+the same two colours — one visit now serves both instead of the tool returning for a second trip.
+The cost is not the blend; it is introducing a colour to a layer that was not already using it.
+
+And on a full plate it all but disappears. Four copies of the same model, every shoe blended
+grey instead of a solid colour:
+
+| | solid colour | blended grey |
+|---|---|---|
+| time | 17h 24m | 17h 22m |
+| filament | 221.72 g | **222.15 g** |
+| tool changes | 688 | 692 |
+
+**0.43 g — under a fifth of one percent** — and a time difference of two minutes in 17 hours,
+which is well inside the error of the slicer's own estimate and should not be read as a saving.
+The breakdown says where the 0.43 g went: the model is 106.45 g against 106.41 g, i.e. the same,
+and the whole difference is prime tower. **Printing a region in a blended colour costs the same
+as printing it solid.**
+
+With four multi-coloured parts on the bed, every layer is already visiting every tool, so a
+blended region asks for nothing new. The worst case for a blend is one blended region on an
+otherwise single-colour part; the fuller the plate, the closer the cost runs to nothing.
+
+
 # Known limitations
+
+- **Blends read best on vertical walls, and separate as a surface tilts.** A vertical wall shows
+  only each layer's own height, so at 0.2 mm the components are too fine to tell apart and the
+  eye merges them. As the surface tilts, each layer steps outward and exposes a band of its top
+  surface instead, roughly `layer height / cos(angle from vertical)` wide — 0.28 mm at 45°,
+  0.40 mm at 60°, 0.77 mm at 75°. Past about 60° the individual colours start to read as bands
+  rather than a blend, and on a flat top the blend is gone entirely: that face is whichever
+  component printed last. Confirmed on the first test print — the near-vertical part of a boot
+  read as grey while the rounded toe showed distinct layers.
+
+  **Halving the layer height halves every one of those numbers.** At 0.1 mm a surface that
+  separates at 60° holds to about 75°. Curved or organic work wants finer layers; a flat-sided
+  part is fine at 0.2 mm.
+
+- **The blend swatch colour is predicted, not measured.** Two opaque filaments alternated are
+  mixed by eye rather than by pigment, so the prediction averages in linear light — black and
+  white come out near `#BCBCBC`. That is the right physics for opaque filament at normal wall
+  thickness, and the wrong answer for thin or translucent walls where light passes through one
+  layer into the next. Trust a printed swatch over the preview.
+
+- **Blends are for multi-toolhead machines** — which the Kobra 3 Max with an ACE Pro is not. On
+  a single-nozzle multi-material printer every colour shares one nozzle, so each alternation is
+  a real filament change and a purge: the ~240 changes that cost three minutes on four toolheads
+  would be hundreds of grams of waste and hours of time. The feature is available regardless and
+  the Mix panel says so before you use it; the economics are yours to weigh.
 
 - **Print-time estimates can drift noticeably from actual print time**, especially on gyroid/
   variable sparse infill and heavily cornering geometry. This is a known, already-reported

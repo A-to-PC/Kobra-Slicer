@@ -293,6 +293,8 @@ set(lisbslic3r_sources
     MeshSplitImpl.hpp
     MinAreaBoundingBox.cpp
     MinAreaBoundingBox.hpp
+    MixedFilament.cpp
+    MixedFilament.hpp
     MinimumSpanningTree.cpp
     MinimumSpanningTree.hpp
     miniz_extension.cpp

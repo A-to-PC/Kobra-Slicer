@@ -12,6 +12,7 @@
 #include "slic3r/GUI/GUI.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/MixedFilament.hpp"
 #include "slic3r/Utils/UndoRedo.hpp"
 #include "GLGizmoUtils.hpp"
 
@@ -73,9 +74,58 @@ static std::vector<int> get_extruder_id_for_volumes(const ModelObject &model_obj
     return extruders_idx;
 }
 
+// ---- blends, as paintable colours the machine does not physically have ----
+//
+// A blend is printed by alternating layers between two of the loaded
+// filaments, so from this gizmo's point of view it is just another swatch to
+// paint with. Rather than teach the gizmo a second kind of thing, the blends
+// are APPENDED to m_extruders_colors. Selection, swatch drawing, the shortcut
+// keys and the painting path then all work unchanged, because this gizmo was
+// already written to handle up to EXTRUDERS_LIMIT (16) of them -- four real
+// tools leaves twelve blend slots, and six is all a four-colour machine can
+// make in pairs.
+std::vector<Slic3r::MixedBlend> GLGizmoMmuSegmentation::project_blends()
+{
+    const PresetBundle *pb = wxGetApp().preset_bundle;
+    if (pb == nullptr)
+        return {};
+    const ConfigOptionStrings *o =
+        pb->project_config.option<ConfigOptionStrings>("mixed_filament_defs");
+    if (o == nullptr)
+        return {};
+    return Slic3r::MixedFilaments::from_config(o->values).blends;
+}
+
+// What a blend LOOKS like. Not a naive mean -- see MixedFilament.hpp. Two
+// opaque filaments alternated are mixed SPATIALLY, so the eye averages
+// radiance and the maths has to happen in linear light. Averaging the sRGB
+// numbers straight gives #808080 for black and white when the part reads
+// nearer #BCBCBC, and Kubelka-Munk -- which is right for translucent walls
+// and is what FullSpectrum uses -- gives #010101, which is nowhere near.
+ColorRGBA GLGizmoMmuSegmentation::blend_preview_color(const Slic3r::MixedBlend &b,
+                                                      const std::vector<ColorRGBA> &physical)
+{
+    std::vector<std::string> hex;
+    hex.reserve(physical.size());
+    for (const ColorRGBA &c : physical)
+        hex.push_back(encode_color(c));
+    const std::string out = Slic3r::mixed_blend_colour(b, hex, Slic3r::BlendOptics::Opaque);
+    ColorRGBA rgba = decode_color_to_float_array(out);
+    rgba.a(1.0f);
+    return rgba;
+}
+
 void GLGizmoMmuSegmentation::init_extruders_data()
 {
     m_extruders_colors      = wxGetApp().plater()->get_extruders_colors();
+    const std::vector<ColorRGBA> physical = m_extruders_colors;
+    m_blend_count = 0;
+    for (const Slic3r::MixedBlend &b : project_blends()) {
+        if (m_extruders_colors.size() >= GLGizmoMmuSegmentation::EXTRUDERS_LIMIT)
+            break;   // 16 painted states is the hard ceiling, blends included
+        m_extruders_colors.push_back(blend_preview_color(b, physical));
+        ++m_blend_count;
+    }
     m_selected_extruder_idx = 0;
 
     // keep remap table consistent with current extruder count
@@ -179,15 +229,20 @@ void GLGizmoMmuSegmentation::data_changed(bool is_serializing)
 
     ModelObject* model_object = m_c->selection_info()->model_object();
     int prev_extruders_count = int(m_extruders_colors.size());
-    if (prev_extruders_count != wxGetApp().filaments_cnt()) {
+    // Count blends on both sides of this test. Comparing against filaments_cnt()
+    // alone would see the appended blend swatches as a mismatch and reinitialise
+    // the gizmo every single frame.
+    const int want_count = wxGetApp().filaments_cnt() + int(project_blends().size());
+    if (prev_extruders_count != want_count) {
         if (wxGetApp().filaments_cnt() > int(GLGizmoMmuSegmentation::EXTRUDERS_LIMIT))
             show_notification_extruders_limit_exceeded();
 
         this->init_extruders_data();
         // Reinitialize triangle selectors because of change of extruder count need also change the size of GLIndexedVertexArray
-        if (prev_extruders_count != wxGetApp().filaments_cnt())
+        if (prev_extruders_count != want_count)
             this->init_model_triangle_selectors();
-    } else if (wxGetApp().plater()->get_extruders_colors() != m_extruders_colors) {
+    } else if (wxGetApp().plater()->get_extruders_colors().size() + m_blend_count
+               != m_extruders_colors.size()) {
         this->init_extruders_data();
         this->update_triangle_selectors_colors();
     }
@@ -433,8 +488,213 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
             m_selected_extruder_idx = extruder_idx;
         }
 
-        if (extruder_idx < 16 && ImGui::IsItemHovered()) m_imgui->tooltip(_L("Shortcut Key ") + std::to_string(extruder_idx + 1), max_tooltip_width);
+        if (extruder_idx < 16 && ImGui::IsItemHovered()) {
+            const size_t n_real = m_extruders_colors.size() - m_blend_count;
+            if (size_t(extruder_idx) >= n_real) {
+                const std::vector<Slic3r::MixedBlend> bl = project_blends();
+                const size_t bi = size_t(extruder_idx) - n_real;
+                if (bi < bl.size())
+                    m_imgui->tooltip(_L("Blend ") + from_u8(bl[bi].name) + " — " +
+                                     _L("alternating layers"), max_tooltip_width);
+            } else {
+                m_imgui->tooltip(_L("Shortcut Key ") + std::to_string(extruder_idx + 1),
+                                 max_tooltip_width);
+            }
+        }
     }
+
+    // ---- MIX: two slots you fill, then press Mix -----------------------
+    //
+    // Click the first box, pick a filament. Click the second, pick another.
+    // The swatch between them shows the colour you will get. Press Mix.
+    //
+    // It began as two number boxes, which was wrong twice over: they did not
+    // follow what you had selected, so you could choose two swatches, press
+    // Mix and get a different pair; and typing a slot number is the wrong
+    // question when what you are choosing is a colour. A grid of every pair
+    // was the next attempt -- fine for four filaments, six buttons, but this
+    // slicer goes to sixteen and that is a hundred and twenty.
+    {
+        const size_t n_real = m_extruders_colors.size() - m_blend_count;
+        const std::vector<ColorRGBA> physical(
+            m_extruders_colors.begin(), m_extruders_colors.begin() + n_real);
+        const std::vector<Slic3r::MixedBlend> have = project_blends();
+
+        if (m_mix_a > int(n_real)) m_mix_a = 0;
+        if (m_mix_b > int(n_real)) m_mix_b = 0;
+
+        if (n_real >= 2) {
+            ImGui::Separator();
+            m_imgui->text(_L("Mix two filaments"));
+
+            // A BLEND IS ONLY CHEAP ON A MACHINE WITH A NOZZLE PER COLOUR.
+            // On a single-nozzle multi-material printer -- which is what the
+            // Kobra 3 Max with an ACE Pro is, and that is most of this fork's
+            // users -- every layer alternation is a real filament change
+            // through the one nozzle, and each one flushes. A 477 layer print
+            // meant about 240 of them. On four toolheads that cost three
+            // minutes. Here it is hundreds of grams of purge and hours of
+            // time. The feature still works and is left available, because it
+            // is the user's filament; but nobody should find that out
+            // afterwards.
+            bool semm = false;
+            if (const PresetBundle *pb = wxGetApp().preset_bundle)
+                if (const ConfigOptionBool *o = pb->printers.get_edited_preset()
+                        .config.option<ConfigOptionBool>("single_extruder_multi_material"))
+                    semm = o->value;
+            if (semm) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.62f, 0.23f, 1.0f));
+                m_imgui->text(_L("This printer feeds every colour through one nozzle."));
+                m_imgui->text(_L("A blend changes filament on every layer, and each change purges."));
+                ImGui::PopStyleColor();
+            }
+
+            const ColorRGBA empty(0.22f, 0.22f, 0.24f, 1.f);
+            for (int which = 0; which < 2; ++which) {
+                int &slot = (which == 0) ? m_mix_a : m_mix_b;
+                if (which) ImGui::SameLine();
+                ColorRGBA sw = (slot >= 1) ? physical[slot - 1] : empty;
+                const std::string bid = (which == 0) ? "###mix_slot_a" : "###mix_slot_b";
+                if (draw_color_button(300 + which, bid, sw, sw, false, scale))
+                    ImGui::OpenPopup(which == 0 ? "mix_pick_a" : "mix_pick_b");
+                if (ImGui::IsItemHovered())
+                    m_imgui->tooltip(slot >= 1
+                        ? from_u8((_u8L("Filament ") + std::to_string(slot)))
+                        : _L("Click and choose a filament"), max_tooltip_width);
+
+                // how many layers out of the cycle this one owns. 1:1 is a
+                // plain alternation; 1:3 gives one layer of this filament to
+                // three of the other, which is a quarter tone rather than a
+                // half. Five a side covers everything from 1:5 to 5:1 and
+                // every ratio between, which is what makes shading possible
+                // instead of just one flat mid-grey.
+                {
+                    int &w = (which == 0) ? m_mix_wa : m_mix_wb;
+                    for (int k = 1; k <= 5; ++k) {
+                        ImGui::SameLine();
+                        const std::string lab = std::to_string(k) +
+                            (which == 0 ? "##wa" : "##wb") + std::to_string(k);
+                        ImGui::RadioButton(lab.c_str(), &w, k);
+                        if (ImGui::IsItemHovered())
+                            m_imgui->tooltip(from_u8(_u8L("Layers per cycle: ")
+                                             + std::to_string(k)), max_tooltip_width);
+                    }
+                }
+
+                if (ImGui::BeginPopup(which == 0 ? "mix_pick_a" : "mix_pick_b")) {
+                    for (size_t f = 1; f <= n_real; ++f) {
+                        if (f > 1) ImGui::SameLine();
+                        const std::string pid = "###mixpick_" + std::to_string(which)
+                                              + "_" + std::to_string(f);
+                        // draw_color_button takes its 4th argument by
+                        // non-const reference, so it needs its own copy
+                        ColorRGBA pc = physical[f-1];
+                        if (draw_color_button(400 + which*20 + int(f), pid,
+                                              pc, pc, slot == int(f), scale)) {
+                            slot = int(f);
+                            ImGui::CloseCurrentPopup();
+                        }
+                        if (ImGui::IsItemHovered())
+                            m_imgui->tooltip(from_u8(_u8L("Filament ") + std::to_string(f)),
+                                             max_tooltip_width);
+                    }
+                    ImGui::EndPopup();
+                }
+            }
+
+            // the result, so you are never guessing what you are about to make
+            const bool picked = m_mix_a >= 1 && m_mix_b >= 1;
+            const bool same   = picked && m_mix_a == m_mix_b;
+            Slic3r::MixedBlend probe;
+            if (picked) {
+                probe.components.push_back(
+                    Slic3r::MixedComponent{(unsigned int)m_mix_a, std::max(1, m_mix_wa)});
+                probe.components.push_back(
+                    Slic3r::MixedComponent{(unsigned int)m_mix_b, std::max(1, m_mix_wb)});
+            }
+            m_imgui->text("=");
+            ImGui::SameLine();
+            ColorRGBA result = (picked && !same) ? blend_preview_color(probe, physical) : empty;
+            draw_color_button(302, "###mix_result", result, result, false, scale);
+            if (ImGui::IsItemHovered())
+                m_imgui->tooltip(picked && !same
+                    ? _L("The colour these two will make")
+                    : _L("Pick two different filaments"), max_tooltip_width);
+
+            bool dupe = false;
+            if (picked && !same)
+                for (const Slic3r::MixedBlend &x : have)
+                    if (x.components.size() == 2) {
+                        const int p = int(x.components[0].filament_id);
+                        const int q = int(x.components[1].filament_id);
+                        const int pw = x.components[0].weight;
+                        const int qw = x.components[1].weight;
+                        // 2/4 at 1:1 and 2/4 at 1:3 are two different greys,
+                        // so the ratio is part of what makes a blend unique
+                        if ((p == m_mix_a && q == m_mix_b && pw == m_mix_wa && qw == m_mix_wb) ||
+                            (p == m_mix_b && q == m_mix_a && pw == m_mix_wb && qw == m_mix_wa))
+                            dupe = true;
+                    }
+            const bool room = m_extruders_colors.size() < GLGizmoMmuSegmentation::EXTRUDERS_LIMIT;
+            const bool can  = picked && !same && !dupe && room;
+
+            ImGui::SameLine();
+            if (m_imgui->button(_L("Mix"), 0.f, !can) && can) {
+                PresetBundle *pb = wxGetApp().preset_bundle;
+                if (pb != nullptr) {
+                    Slic3r::MixedBlend nb = probe;
+                    nb.name = std::to_string(m_mix_a) + "/" + std::to_string(m_mix_b);
+                    if (m_mix_wa != 1 || m_mix_wb != 1)
+                        nb.name += " " + std::to_string(m_mix_wa) + ":" + std::to_string(m_mix_wb);
+                    ConfigOptionStrings *o = pb->project_config
+                        .option<ConfigOptionStrings>("mixed_filament_defs", true);
+                    o->values.push_back(Slic3r::mixed_blend_to_string(nb));
+                    this->init_extruders_data();
+                    // select it -- you pressed Mix to paint with it
+                    m_selected_extruder_idx = int(m_extruders_colors.size()) - 1;
+                    m_mix_a = m_mix_b = 0;
+                    m_mix_wa = m_mix_wb = 1;
+                }
+            }
+            if (ImGui::IsItemHovered()) {
+                std::string tip = _u8L("Alternate layers between these two. Walls blend; "
+                                       "a flat top shows one of the two, not the mix.");
+                if (semm)
+                    tip = _u8L("On this printer every colour shares one nozzle, so a blend "
+                               "means a filament change and a purge on EVERY layer. Cheap on "
+                               "a machine with a nozzle per colour; very expensive here.");
+                if (!picked)     tip = _u8L("Fill both boxes first.");
+                else if (same)   tip = _u8L("Pick two different filaments.");
+                else if (dupe)   tip = _u8L("That pair AT THAT RATIO already exists. Change a "
+                                           "weight to make a different tone of it.");
+                else if (!room)  tip = _u8L("No painted slots left: 16 including the real filaments.");
+                m_imgui->tooltip(from_u8(tip), max_tooltip_width);
+            }
+
+            // take the most recent one back off, for when one gets made by mistake
+            if (!have.empty()) {
+                ImGui::SameLine();
+                if (m_imgui->button(_L("Undo last mix"))) {
+                    PresetBundle *pb = wxGetApp().preset_bundle;
+                    if (pb != nullptr) {
+                        ConfigOptionStrings *o = pb->project_config
+                            .option<ConfigOptionStrings>("mixed_filament_defs", true);
+                        if (!o->values.empty()) {
+                            o->values.pop_back();
+                            this->init_extruders_data();
+                            m_selected_extruder_idx = 0;
+                        }
+                    }
+                }
+                if (ImGui::IsItemHovered())
+                    m_imgui->tooltip(_L("Removes the last blend made. Only the last one, "
+                                        "because taking one from the middle would renumber "
+                                        "the rest and change what is already painted."),
+                                     max_tooltip_width);
+            }
+        }
+    }
+
     // ORCA: Remap filaments section (Border only, Title in border). 
     // Styled as a panel for visual grouping.
     if (ImGui::TreeNodeEx(m_desc.at("perform_remap").c_str(), ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding)){

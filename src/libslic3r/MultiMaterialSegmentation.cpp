@@ -3,6 +3,7 @@
 #include "EdgeGrid.hpp"
 #include "Layer.hpp"
 #include "Print.hpp"
+#include "MixedFilament.hpp"
 #include "Geometry/VoronoiVisualUtils.hpp"
 #include "Geometry/VoronoiUtils.hpp"
 #include "MutablePolygon.hpp"
@@ -2195,7 +2196,14 @@ std::vector<std::vector<ExPolygons>> segmentation_by_painting(const PrintObject 
 
 // Returns multi-material segmentation based on painting in multi-material segmentation gizmo
 std::vector<std::vector<ExPolygons>> multi_material_segmentation_by_painting(const PrintObject &print_object, const std::function<void()> &throw_on_cancel_callback) {
-    const size_t num_facets_states  = print_object.print()->config().filament_colour.size() + 1;
+    // One state for unpainted, one per real filament, and one per BLEND.
+    // Blends are painted states above the filament count -- leave them out
+    // here and every blended region is silently dropped before it ever
+    // reaches a layer, which looks exactly like the paint not working.
+    const size_t num_blends = MixedFilaments::from_config(
+        print_object.print()->config().mixed_filament_defs.values).size();
+    const size_t num_facets_states  = print_object.print()->config().filament_colour.size()
+                                    + num_blends + 1;
     const float  max_width          = float(print_object.config().mmu_segmented_region_max_width.value);
     const float  interlocking_depth = float(print_object.config().mmu_segmented_region_interlocking_depth.value);
     const bool   interlocking_beam  = print_object.config().interlocking_beam.value;

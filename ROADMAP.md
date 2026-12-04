@@ -174,3 +174,76 @@ once this is posted publicly, including to Anycubic's own K3M Facebook page).
   - Detection: a short-timeout local HTTP probe to that URL before deciding whether to show
     the WebView or the "please install" message with a link.
 - (add more here as they come in — expect requests to arrive quickly once this is public)
+
+## Virtual mixed colours — 4 filaments into 10 or more, 04/12/2026 — SHIPPED in v1.2.0
+
+Jason's idea, from watching a prime tower change colour layer on layer: that tower is already a
+blend nobody designed, printing on every multi-colour job. Aim the same effect at a region you
+choose and four physical colours become ten, with a ramp of shades inside each.
+
+- **The premise holds, and the hardware is why.** Our own profile says the Creator 5 Pro is
+  `"nozzle_diameter": ["0.4","0.4","0.4","0.4"]`, `single_extruder_multi_material: 0`,
+  `purge_in_prime_tower: 0` — four independent nozzles, no shared melt zone to flush. On an
+  AMS-style machine alternating layers would purge away over a kilogram on a 300-layer print and
+  the feature would be unusable. Here a tool change is a mechanical swap.
+- **10 needs no cleverness at all**: 4 solids + the 6 one-to-one pairs. Ratios 1–5 a side then
+  give a ramp of shades within each pair rather than more colours.
+- **Colour is predicted in linear light, not Kubelka-Munk.** KM is right for translucent or very
+  thin walls, where light passes through one layer into the next. For opaque filament at normal
+  wall thickness the eye averages two patches of reflected light side by side, which averages
+  radiance — so black and white 1:1 reads about `#BCBCBC`, not near-black. The planning notes
+  originally assumed KM; measuring the two models against the actual use case reversed that.
+- **The cadence distributes evenly rather than blocking.** 1:2 prints `212212`, not `122122` —
+  the minority layer spread through the cycle instead of stacked at one end, which stripes less
+  on a wall. Same loop, no extra cost, covered in the tests.
+- **Measured cost, four copies on one plate**: 221.72 g solid against 222.15 g blended — 0.43 g,
+  and the model portion is identical at 106.45 g vs 106.41 g. The whole difference is prime
+  tower. Printing a region in a blended colour costs the same as printing it solid.
+- **Still unvalidated**: whether 1:1 reads as a blend or as stripes on our filaments at our layer
+  heights. Slicing cannot answer it; only a print can.
+
+## Unit-test failure found, 04/12/2026 — PlaceholderParser SIGSEGV
+
+**This is a failing TEST, not a broken slicer.** `BUILD_TESTS` was `OFF` in the
+cache, so this suite has not been built or run in months while the app itself has
+been built and used daily. A test that has rotted against a changed API looks
+exactly like this. Do not read it as a defect in shipped behaviour until someone
+has actually looked at which of the two is wrong.
+
+Found while running the libslic3r suite for the first time in a while (it had
+`BUILD_TESTS:BOOL=OFF` in the cache, so it had not been built at all).
+
+    test cases:   105 |   104 passed | 1 failed
+    assertions: 48408 | 48407 passed | 1 failed
+
+    tests/libslic3r/test_placeholder_parser.cpp(244): failed:
+        fatal error condition with message: 'SIGSEGV - Segmentation violation signal'
+
+`SCENARIO("Placeholder parser coFloatsOrPercents vector access")`. The line
+immediately before it in the log is the clue:
+
+    [warning] Slic3r::ConfigBase::option: attempt to access option with wrong
+              type: small_perimeter_speed
+
+So the config hands back an option of a type the caller is not expecting and
+something then dereferences it. `small_perimeter_speed` is a
+`coFloatsOrPercents` whose `ratio_over` target is `outer_wall_speed`, and the
+test is checking the parent resolves at the same element index.
+
+**Not caused by the mixed-filament work**, and this is checked rather than
+assumed: nothing anywhere in `src/` references `MixedFilament` yet
+(`grep -rn MixedFilament src/` returns only the two new files themselves), the
+new translation unit has no static initialisers, and the failure reproduces
+deterministically on its own with `--reporter compact "[PlaceholderParser]"`.
+Uncalled code cannot segfault a parser.
+
+**Not yet established:** whether this is ours or inherited from upstream
+OrcaSlicer. Worth checking against upstream before spending time on it —
+exactly the same discipline as the `Plater::calib_VFA()` note above, where the
+behaviour was verified first and the "is it a bug" question left open.
+
+**Also worth knowing: this build reports exit code 0 when MSBuild fails.** An
+attempt to build `libslic3r_tests` before tests were enabled printed
+`MSBUILD : error MSB1009: Project file does not exist` and still exited 0. The
+test run above also exited 0 with a failing test. Do not drive this build from
+a script that trusts the exit code; grep the output.
