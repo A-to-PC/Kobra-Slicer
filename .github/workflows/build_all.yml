@@ -61,6 +61,16 @@ on:
           pick it back up.
         type: boolean
         default: true
+      skip-flatpak:
+        description: >-
+          Skip the Flatpak build. Defaults on, because it has never produced a release
+          artifact for this fork and currently fails while building its own dependencies
+          (no dep cache inside the sandbox, so it compiles everything from scratch and
+          dies around 70%). Nothing depends on this job, so its only effect is to burn
+          roughly 35 minutes per architecture and turn every run red. Pass false to
+          work on it.
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
@@ -208,7 +218,7 @@ jobs:
     # Independent of build_linux (its own container-based build), but still a Linux
     # artifact this fork doesn't deploy anywhere (deploy step below is upstream-only),
     # so it's gated on the same skip-linux flag rather than burning CI time regardless.
-    if: ${{ !cancelled() && !vars.SELF_HOSTED && !inputs.skip-linux && (github.event_name != 'schedule' || github.repository == 'OrcaSlicer/OrcaSlicer') }}
+    if: ${{ !cancelled() && !vars.SELF_HOSTED && !inputs.skip-linux && !inputs.skip-flatpak && (github.event_name != 'schedule' || github.repository == 'OrcaSlicer/OrcaSlicer') }}
 
     runs-on: ${{ matrix.variant.runner }}
     env:

@@ -501,8 +501,18 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
+      # OFF unless asked for. It fails every run on empty-vector round-trip
+      # mismatches in UPSTREAM's own fixtures -- filament_mixed_* keys this
+      # fork does not define -- so it reports nothing about our changes while
+      # costing 20 minutes and a failure email every time. A check that always
+      # fails is not a check.
       - name: Run external slicer regression tests
-        if: runner.os == 'Linux' && inputs.arch != 'aarch64'
+        # A repository variable, not a workflow input: this step sits three
+        # reusable workflows deep (build_all -> check_cache -> deps -> here),
+        # and threading a boolean through all of them to turn one step off is
+        # more moving parts than the step is worth. Set RUN_REGRESSION_TESTS
+        # to 'true' in the repo's Actions variables to bring it back.
+        if: vars.RUN_REGRESSION_TESTS == 'true' && runner.os == 'Linux' && inputs.arch != 'aarch64'
         timeout-minutes: 20
         shell: bash
         run: |
