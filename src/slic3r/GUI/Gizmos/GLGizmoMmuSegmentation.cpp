@@ -915,10 +915,21 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                 // Z spans of every triangle painted with a blend state. Done
                 // per volume and pushed through that volume's transform,
                 // because a selector's coordinates are the volume's own.
+                // THE SELECTORS ARE NOT INDEXED LIKE volumes. init_model_object()
+                // builds one selector per MODEL PART, skipping modifiers and
+                // support blockers, so mo->volumes[i] is the wrong volume --
+                // and therefore the wrong transform -- the moment an object
+                // carries one. Rebuild the same filtered list to index against.
+                std::vector<const ModelVolume *> parts;
+                if (mo != nullptr)
+                    for (const ModelVolume *mv : mo->volumes)
+                        if (mv->is_model_part())
+                            parts.push_back(mv);
+
                 std::vector<std::pair<double,double>> spans;
                 for (size_t i = 0; i < m_triangle_selectors.size(); ++i) {
-                    if (!m_triangle_selectors[i] || mo == nullptr || i >= mo->volumes.size()) continue;
-                    const Transform3d trafo = mo->volumes[i]->get_matrix();
+                    if (!m_triangle_selectors[i] || i >= parts.size()) continue;
+                    const Transform3d trafo = parts[i]->get_matrix();
                     for (size_t st = n_phys; st < m_extruders_colors.size(); ++st) {
                         const indexed_triangle_set its =
                             m_triangle_selectors[i]->get_facets((EnforcerBlockerType)(st + 1));
@@ -985,6 +996,14 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                 }
                 m_finer_note = added;
                 m_finer_mm   = total;
+                // A silent no-op is the worst outcome: the tick springs back
+                // and nothing says why. Name the actual reason.
+                if (added == 0)
+                    m_finer_why = merged.empty()
+                        ? _u8L("nothing on this object is painted with a blend yet")
+                        : _u8L("the blended band is under one layer tall");
+                else
+                    m_finer_why.clear();
                 }
             }
             if (ImGui::IsItemHovered())
@@ -999,6 +1018,10 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                                     "A whole layer has one height, so the Z band is halved across "
                                     "the whole of this object, not only the painted part of it."),
                                  max_tooltip_width);
+            if (!m_finer_why.empty()) {
+                ImGui::SameLine();
+                m_imgui->warning_text(from_u8(m_finer_why));
+            }
             if (m_finer_note > 0) {
                 ImGui::SameLine();
                 m_imgui->text(from_u8(std::to_string(m_finer_note) + _u8L(" range(s), ")

@@ -162,6 +162,7 @@ private:
     int    m_mix_match_note { 0 };                // >0: a solid filament beat every mix
     int    m_finer_note { 0 };                    // height ranges added last time
     double m_finer_mm   { 0.0 };                  // mm of Z halved
+    std::string m_finer_why;                      // why nothing happened, if nothing did
 
     // BBS
     void update_triangle_selectors_colors();

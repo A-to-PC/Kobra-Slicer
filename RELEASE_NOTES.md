@@ -1,5 +1,100 @@
 # Kobra Slicer — Release Notes
 
+## v1.2.2 - in progress, not yet released
+
+Finer layers where a blend actually is, and a plainer account of how blends work.
+
+### How a blend works, start to finish
+
+This caught out the person who wrote the feature, so it is worth stating outright.
+
+**Making a mix does not colour anything.** The Mix panel builds a new colour and adds it to
+the filament row as an extra swatch, numbered above your real filaments. On a four filament
+machine your blends are 5, 6, 7 and so on. That is all Mix does. Nothing on the model changes.
+
+**You then paint with it, exactly like any other filament.** Select the blend's swatch and
+paint. Until something is painted with it, the blend is only a colour sitting in a list, and
+the tools below have nothing to work on.
+
+**The printer has no such filament, so the slicer alternates layers instead.** A blend of
+white and black at 1:3 prints one white layer to every three black. From any normal distance
+the eye averages them and reads one colour. This is why it costs almost nothing on the
+Creator 5 Pro: four independent nozzles mean a tool change is a mechanical swap, with no melt
+zone to flush.
+
+### Added
+
+- **Finer layers on blends.** A tickbox that halves the layer height over the Z range carrying
+  blend paint, and nowhere else. A blend's bands are as wide as the layer height, so halving it
+  doubles the number of alternations in the same wall and the colour reads as a colour sooner.
+  Doubling the layer count over the whole model would roughly double the print; this pays for
+  it only over the blended band.
+
+  **It halves the whole object across that Z band, not only the painted part.** A printed layer
+  has one height for everything in it, so there is no way to run 0.1 on the boot and 0.2 on the
+  trousers at the same height. If a blend sits between 10 and 40 mm, everything on that object
+  between 10 and 40 mm prints at 0.1. Separate objects are unaffected.
+
+  Ticked means that object is halved right now. The state is read back from the object rather
+  than remembered, so it stays correct after saving and reopening. Unticking removes the
+  ranges. They also appear in the object list, where they can be edited or deleted one at a
+  time.
+
+  **Half, and only half.** Two reasons, both hard limits rather than preferences. The Flashforge
+  profiles set a minimum layer height of 0.08 mm, so a third of 0.2 mm is 0.067 mm and below
+  what the machine will accept. And 0.1 divides 0.2 exactly, where 0.08 does not: at 0.08 you
+  get two and a half sublayers per layer, so the band ends on a partial layer and the flow step
+  lands mid wall. Half clears the floor and fits exactly.
+
+  The range edges snap to the nearest layer boundary, which puts the change of layer height on
+  a boundary where the colour changes anyway. A tool change primes the nozzle, so the step in
+  flow costs nothing there. Landed mid colour it would show at the seam.
+
+- **Shade slider.** Pick two filaments and drag one slider. It runs dark to light through all
+  19 distinct ratios, showing the predicted colour as you go. Weights of 1 to 5 give 19 real
+  ratios rather than 25, because 2:2 is 1:1 and 2:4 is 1:2 and those produce identical G-code.
+
+- **Three ways of being looked at**, replacing the single backlit tick. The same stack of layers
+  mixes by two completely different physics depending on how light crosses it, and the old flag
+  could not tell the two lit cases apart.
+
+  *Reflected* is an opaque surface in room light. The eye averages two patches side by side, so
+  the maths is a mean in linear light and black with white at 1:1 reads about `#BCBCBC`.
+
+  *Lit across layers* is an LED inside a wall. The layers are still side by side in your view,
+  they do not stack in the light path, so the arithmetic is the same as reflected.
+
+  *Lit through layers* is a flat backlit sign seen face on. Light passes through every layer in
+  series, the transmittances multiply, and the dark filament dominates brutally. Black with
+  white at 1:1 goes near black. This is the only case where the layers genuinely mix optically
+  rather than the eye doing it.
+
+  As before it changes the predicted swatch only. The layers alternate identically whichever is
+  chosen, and a test checks that on every layer.
+
+- **Match a colour.** Give it a target colour and it searches every pair at every ratio, plus
+  the solids, and tells you how close the best one gets in plain words, from "spot on" to
+  "nothing like it". Judged in OKLab, because nearest in RGB is not nearest to the eye.
+
+- **Auto-match** does the same for every filament in an imported project at once, and only
+  proposes a blend where one beats every solid by a clear margin.
+
+### Worth knowing before you rely on any of this
+
+**Orientation beats layer height.** The visible width of a band is the layer height divided by
+the cosine of the surface angle from vertical. A vertical wall at 0.1 mm shows a 0.1 mm band,
+but the same layer on a 60 degree slope shows 0.2 mm. Roughly, stripes stop resolving past
+about 69 cm at 0.2 mm and about 34 cm at 0.1 mm, so on a curved part the vertical sides can
+look like solid colour while the domed top still gives it away. If a blend has to be
+convincing, stand the blended face up.
+
+**A smaller nozzle does not help as much as it sounds.** The 0.25 and 0.4 Flashforge profiles
+share the same 0.08 mm minimum layer height. The 0.25 only lowers the maximum. It makes 0.08
+comfortable rather than extreme, which is worth a few centimetres of viewing distance, not a
+transformation.
+
+**Windows remains the only tested platform.** Unchanged from v1.2.1.
+
 ## v1.2.1 — 04/12/2026
 
 Backlit blends, and what the first test print turned up.
