@@ -79,6 +79,26 @@ zone to flush.
 - **Auto-match** does the same for every filament in an imported project at once, and only
   proposes a blend where one beats every solid by a clear margin.
 
+### Fixed
+
+- **The prime tower is off by default on the Creator 5 and C5 Pro**, where it never should have
+  been on. The nine C5 process profiles set `enable_prime_tower` to 1, carried over from the
+  AD5M Pro profile they were derived from. That is right for the AD5M Pro, which is a single
+  nozzle machine with a filament station: every colour change drags the previous colour through
+  one shared melt zone, and the tower is where that gets flushed out.
+
+  The C5 and C5 Pro have four independent nozzles and `single_extruder_multi_material` is 0.
+  Nothing is shared, so there is nothing to flush, and the machine runs its own purge on each
+  head change regardless. The tower was printing roughly 40 mm3 per tool change to accomplish
+  nothing.
+
+  It hurt most with blends, which change tool on every single layer. It also blocked them
+  outright: the prime tower requires every object on the plate to share one layer height
+  profile, so halving the layers over a blend produced "The prime tower is only supported if
+  all objects have the same variable layer height" and the plate would not slice.
+
+  Tick it back on in Process if you want it. Nothing else about the profiles changed.
+
 ### Worth knowing before you rely on any of this
 
 **Orientation beats layer height.** The visible width of a band is the layer height divided by
