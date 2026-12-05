@@ -143,7 +143,17 @@ jobs:
           # `/` rather than a hardcoded device, so it survives the next time
           # GitHub changes the runner image's disk layout.
           df -hI / || true
-          sudo find /Applications -maxdepth 1 -type d -name "Xcode_*.app" ! -name "Xcode_15.4.app" -exec rm -rf {} + || true
+          # NEVER delete the Xcode that is actually selected. This line used
+          # to keep "Xcode_15.4.app" by name; on the macos-26 image the only
+          # Xcode installed is 26.6, so it deleted the toolchain the build was
+          # about to use and ninja then died looking for libz.tbd in an SDK
+          # that no longer existed. Ask xcode-select which one is live and
+          # spare that, so it keeps working whatever GitHub ships next.
+          KEEP="$(xcode-select -p 2>/dev/null | sed 's|/Contents/Developer.*||')"
+          echo "keeping $KEEP"
+          if [ -n "$KEEP" ]; then
+            sudo find /Applications -maxdepth 1 -type d -name "Xcode*.app" ! -path "$KEEP" -exec rm -rf {} + || true
+          fi
           sudo rm -rf ~/Library/Developer/CoreSimulator/Caches/* || true
           df -hI / || true
 
