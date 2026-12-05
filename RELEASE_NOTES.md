@@ -113,6 +113,14 @@ share the same 0.08 mm minimum layer height. The 0.25 only lowers the maximum. I
 comfortable rather than extreme, which is worth a few centimetres of viewing distance, not a
 transformation.
 
+**Finer layers will not slice with organic supports.** Variable layer height and organic tree
+supports are mutually exclusive in Orca, and you get *"Variable layer height is not supported
+with Organic supports."* Watch out for the style named **Default**: its full label is *Default
+(Grid/Organic)* and the panel truncates it to *Default (Gri...*, so it looks like Grid, but for
+a tree support type Orca resolves Default to organic and the rule catches it. **Tree Slim and
+Tree Strong both work**, so does Tree Hybrid, and so do normal non-tree supports. Choose the
+style explicitly instead of leaving it on Default.
+
 **Windows remains the only tested platform.** Unchanged from v1.2.1.
 
 ## v1.2.1 — 04/12/2026

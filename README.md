@@ -165,6 +165,26 @@ otherwise single-colour part; the fuller the plate, the closer the cost runs to 
   separates at 60° holds to about 75°. Curved or organic work wants finer layers; a flat-sided
   part is fine at 0.2 mm.
 
+- **"Finer layers on blends" needs a support style that is not organic.** Variable layer height
+  and organic tree supports cannot be used together, and the slicer refuses the plate with
+  *"Variable layer height is not supported with Organic supports."*
+
+  The catch is the style named **Default**, whose full label is *Default (Grid/Organic)* and
+  which the panel usually truncates to *Default (Gri...*. It reads as Grid, but for a **tree**
+  support type Orca resolves Default to **organic**, so it is caught by the same rule. Only
+  these two styles are affected.
+
+  **Tree Slim and Tree Strong both work**, as does Tree Hybrid, and so do normal non-tree
+  supports. Pick the style explicitly rather than leaving it on Default and the two features
+  coexist.
+
+- **"Finer layers on blends" cannot be used with a prime tower.** A prime tower requires every
+  object on a plate to share one layer height profile, so halving the layers over a blend on
+  one object fails with *"The prime tower is only supported if all objects have the same
+  variable layer height."* On the Creator 5 and C5 Pro this no longer arises, because the prime
+  tower is now off by default on those profiles where it never did anything useful. On a
+  machine that genuinely needs a tower, the two cannot be combined.
+
 - **The blend swatch colour is predicted, not measured.** Two opaque filaments alternated are
   mixed by eye rather than by pigment, so the prediction averages in linear light — black and
   white come out near `#BCBCBC`. That is the right physics for opaque filament at normal wall
