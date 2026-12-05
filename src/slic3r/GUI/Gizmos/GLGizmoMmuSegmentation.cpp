@@ -904,6 +904,17 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     else
                         merged.push_back(sp);
                 }
+                // WHERE ZERO IS. layer_config_ranges is keyed from the
+                // object's FIRST LAYER -- the object list's first range starts
+                // at 0.0 and slicing measures it from the object bottom. The
+                // spans above are OBJECT space, and ensure_on_bed() levels an
+                // object by moving its INSTANCE, never its geometry, so object
+                // space keeps whatever min z the mesh was exported with.
+                // Without this the halved band lands that far from the paint,
+                // silently, and on a mesh exported bottom-at-zero it would
+                // have looked correct in testing.
+                const double base = mo ? mo->raw_mesh_bounding_box().min.z() : 0.0;
+
                 int added = 0; double total = 0.0;
                 if (mo_edit) for (const auto &sp : merged) {
                     // NEAREST layer boundary, not outward. Rounding outward
@@ -918,8 +929,8 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     // So the range ends where the paint ends, to within half a
                     // layer. The price is that the blend's last band can be
                     // clipped short; a visible line in solid colour is worse.
-                    const double z0 = std::max(0.0, std::round(sp.first / lh) * lh);
-                    const double z1 = std::round(sp.second / lh) * lh;
+                    const double z0 = std::max(0.0, std::round((sp.first  - base) / lh) * lh);
+                    const double z1 =               std::round((sp.second - base) / lh) * lh;
                     if (z1 - z0 < lh) continue;
                     ModelConfig &cfg = mo_edit->layer_config_ranges[{z0, z1}];
                     cfg.set_key_value("layer_height", new ConfigOptionFloat(lh / 2.0));
