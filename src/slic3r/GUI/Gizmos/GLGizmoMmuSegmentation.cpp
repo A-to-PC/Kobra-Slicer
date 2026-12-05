@@ -934,6 +934,14 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     if (z1 - z0 < lh) continue;
                     ModelConfig &cfg = mo_edit->layer_config_ranges[{z0, z1}];
                     cfg.set_key_value("layer_height", new ConfigOptionFloat(lh / 2.0));
+                    // "extruder" = 0 means DO NOT CHANGE FILAMENT, and the
+                    // object list refuses to show a range without the key at
+                    // all -- ObjectList::add_layer_item() returns early on
+                    // !config.has("extruder"). Without this the ranges are
+                    // invisible in the tree and cannot be deleted, so the
+                    // only way out of a mistake would be undo. Same two keys
+                    // the object list's own get_default_layer_config() writes.
+                    cfg.set_key_value("extruder", new ConfigOptionInt(0));
                     ++added; total += z1 - z0;
                 }
                 m_finer_note = added;
