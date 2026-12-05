@@ -132,11 +132,20 @@ jobs:
 
       - name: Free disk space
         if: runner.os == 'macOS' && !inputs.macos-combine-only && !vars.SELF_HOSTED
+        # continue-on-error because housekeeping must never fail the build. This
+        # step killed a macOS job 49 seconds in: it ran `df -hI /dev/disk3s1s1`,
+        # a device that exists on the macos-14 image and not on macos-26, and
+        # under `bash -e` a failed df takes the whole job with it. Reporting
+        # free space is diagnostics; deleting old Xcodes is a nice-to-have.
+        # Neither is worth losing an hour of dependency build over.
+        continue-on-error: true
         run: |
-          df -hI /dev/disk3s1s1
-          sudo find /Applications -maxdepth 1 -type d -name "Xcode_*.app" ! -name "Xcode_15.4.app" -exec rm -rf {} +
-          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches/*
-          df -hI /dev/disk3s1s1
+          # `/` rather than a hardcoded device, so it survives the next time
+          # GitHub changes the runner image's disk layout.
+          df -hI / || true
+          sudo find /Applications -maxdepth 1 -type d -name "Xcode_*.app" ! -name "Xcode_15.4.app" -exec rm -rf {} + || true
+          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches/* || true
+          df -hI / || true
 
       - name: Build slicer mac
         if: runner.os == 'macOS' && !inputs.macos-combine-only
