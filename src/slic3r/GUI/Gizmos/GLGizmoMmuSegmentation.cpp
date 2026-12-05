@@ -864,9 +864,48 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
             // supported feature (the height range modifier), and the slicer
             // builds its Z list from layer_config_ranges. So this works out
             // which Z ranges carry blend paint and writes ranges for them.
-            if (!have.empty() && m_imgui->button(_L("Finer layers on blends"))) {
-                const ModelObject *mo = m_c->selection_info() ? m_c->selection_info()->model_object() : nullptr;
-                ModelObject *mo_edit = const_cast<ModelObject *>(mo);
+            // A CHECKBOX, NOT A BUTTON. A button leaves no way to tell
+            // whether it was ever pressed: the ranges live on the model, the
+            // gizmo forgets, and reopening it shows the same button whether
+            // the object is already halved or not. So the control reads its
+            // state back OFF THE MODEL every frame -- ticked means this object
+            // carries half-height ranges right now -- and unticking takes them
+            // away again. What you see is the real state, not what the gizmo
+            // remembers doing.
+            const ModelObject *mo = m_c->selection_info() ? m_c->selection_info()->model_object() : nullptr;
+            ModelObject *mo_edit = const_cast<ModelObject *>(mo);
+            double lh_cur = 0.2;
+            if (PresetBundle *pb = wxGetApp().preset_bundle)
+                if (auto *o = pb->prints.get_edited_preset().config.option<ConfigOptionFloat>("layer_height"))
+                    lh_cur = o->value;
+
+            bool finer_on = false;
+            if (mo != nullptr)
+                for (const auto &r : mo->layer_config_ranges)
+                    if (r.second.has("layer_height") &&
+                        std::abs(r.second.opt_float("layer_height") - lh_cur / 2.0) < 1e-6) {
+                        finer_on = true;
+                        break;
+                    }
+
+            if (!have.empty() && m_imgui->bbl_checkbox(_L("Finer layers on blends"), finer_on)) {
+                if (!finer_on) {
+                    // Unticked: take back only the ranges that are at half the
+                    // current layer height. A range the user made by hand at
+                    // some other height is left alone.
+                    if (mo_edit != nullptr) {
+                        for (auto it = mo_edit->layer_config_ranges.begin();
+                             it != mo_edit->layer_config_ranges.end(); ) {
+                            if (it->second.has("layer_height") &&
+                                std::abs(it->second.opt_float("layer_height") - lh_cur / 2.0) < 1e-6)
+                                it = mo_edit->layer_config_ranges.erase(it);
+                            else
+                                ++it;
+                        }
+                    }
+                    m_finer_note = 0;
+                    m_finer_mm   = 0.0;
+                } else {
                 const size_t n_phys = m_extruders_colors.size() - m_blend_count;
                 double lh = 0.2;
                 if (PresetBundle *pb = wxGetApp().preset_bundle)
@@ -946,12 +985,20 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                 }
                 m_finer_note = added;
                 m_finer_mm   = total;
+                }
             }
             if (ImGui::IsItemHovered())
                 m_imgui->tooltip(_L("Halves the layer height over the Z range that actually carries "
-                                    "a blend, and nowhere else. Narrower bands blend better; the "
-                                    "extra time is paid only over that band. Adds height ranges you "
-                                    "can see and delete in the object list."), max_tooltip_width);
+                                    "a blend, and nowhere else. Narrower bands read as a colour "
+                                    "sooner, and the extra time is paid only over that band. "
+                                    "Ticked means this object is halved right now. It is read back "
+                                    "from the object, not remembered, so it stays right after a "
+                                    "reload. Unticking removes the ranges again. They also appear "
+                                    "in the object list, where they can be edited or deleted one "
+                                    "at a time. "
+                                    "A whole layer has one height, so the Z band is halved across "
+                                    "the whole of this object, not only the painted part of it."),
+                                 max_tooltip_width);
             if (m_finer_note > 0) {
                 ImGui::SameLine();
                 m_imgui->text(from_u8(std::to_string(m_finer_note) + _u8L(" range(s), ")
