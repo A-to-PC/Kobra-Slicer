@@ -155,7 +155,13 @@ private:
     int    m_mix_b { 0 };
     int    m_mix_wa { 1 };  // layers per cycle each side owns
     int    m_mix_wb { 1 };
-    bool   m_mix_backlit { false };  // predict for light THROUGH, not light off
+    // Which way light crosses the layers; prediction only, never the G-code.
+    Slic3r::MixedBlend::Lighting m_mix_lighting { Slic3r::MixedBlend::Lighting::Reflected };
+    float  m_mix_target[3] { 0.6f, 0.6f, 0.6f };  // the colour you are asking for
+    float  m_mix_match_dist { -1.f };             // OKLab distance of the last match
+    int    m_mix_match_note { 0 };                // >0: a solid filament beat every mix
+    int    m_finer_note { 0 };                    // height ranges added last time
+    double m_finer_mm   { 0.0 };                  // mm of Z halved
 
     // BBS
     void update_triangle_selectors_colors();

@@ -16724,8 +16724,9 @@ std::vector<Slic3r::ColorRGBA> Plater::get_extruders_colors_with_blends()
     for (const Slic3r::MixedBlend &b : Slic3r::MixedFilaments::from_config(o->values).blends) {
         Slic3r::ColorRGBA rgba = decode_color_to_float_array(
             Slic3r::mixed_blend_colour(b, hex,
-                b.backlit ? Slic3r::BlendOptics::Translucent
-                          : Slic3r::BlendOptics::Opaque));
+                b.lighting == Slic3r::MixedBlend::Lighting::ThroughLayers
+                    ? Slic3r::BlendOptics::Translucent
+                    : Slic3r::BlendOptics::Opaque));
         rgba.a(1.0f);
         out.push_back(rgba);
     }

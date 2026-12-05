@@ -67,16 +67,36 @@ struct MixedBlend
     std::string name;             // what the swatch is called
     std::string display_colour;   // predicted blend colour, "#RRGGBB"
 
-    // Lit from INSIDE rather than viewed by reflected light. Changes only the
-    // predicted swatch colour, never the G-code -- the layers alternate the
-    // same either way. See the BlendOptics note at the foot of this file: a
-    // backlit stack is a filter stack, so the dark component dominates, and
-    // black/white 1:1 reads near-black rather than near-#BCBCBC.
-    bool backlit = false;
+    // HOW THIS BLEND WILL BE LOOKED AT. Changes only the predicted swatch
+    // colour, never the G-code -- the layers alternate identically whichever
+    // is chosen. It matters because the SAME stack of layers mixes by two
+    // completely different physics depending on which way light crosses it.
+    //
+    //   Reflected      Room light bounces off an opaque surface. The eye sees
+    //                  two patches of reflected light side by side and averages
+    //                  their RADIANCE, so the maths is a mean in linear light.
+    //                  Black and white 1:1 reads about #BCBCBC.
+    //
+    //   AcrossLayers   An LED inside a wall; light exits through the wall
+    //                  thickness. Each layer is still its own band -- they sit
+    //                  SIDE BY SIDE in your view, they do not stack in the
+    //                  light path -- so this is spatial mixing again, merely
+    //                  lit instead of reflected. Same arithmetic as Reflected.
+    //
+    //   ThroughLayers  A flat backlit sign, hollow behind, viewed face on.
+    //                  Now the light passes through EVERY layer in series
+    //                  before it reaches you, so the stack behaves as a filter
+    //                  stack and the transmittances multiply. This is the only
+    //                  geometry where the layers genuinely mix optically
+    //                  rather than the eye doing it, and the dark component
+    //                  dominates brutally: black and white 1:1 goes near-black.
+    //                  Kubelka-Munk applies here and nowhere else.
+    enum class Lighting { Reflected = 0, AcrossLayers = 1, ThroughLayers = 2 };
+    Lighting lighting = Lighting::Reflected;
 
     bool operator==(const MixedBlend &o) const
         { return components == o.components && pattern == o.pattern
-              && backlit == o.backlit; }
+              && lighting == o.lighting; }
 };
 
 // Even distribution, not blocking. For 1:2, blocking gives A B B and this
@@ -156,11 +176,14 @@ public:
     //     "1,2;1,1;;1/2"            an even blend of filaments 1 and 2
     //     "1,3;1,2;;dark"           one layer of 1 to two of 3
     //     "1,2;1,1;1112;quarter"    an explicit cadence instead of weights
-    //     "1,2;1,1;;shade;1"        the same, flagged backlit
+    //     "1,2;1,1;;shade;2"        the same, viewed through the layers
     //
-    // The backlit flag is a fifth field, added after v1.2.0. It is optional in
-    // both directions: a file without it loads as not-backlit, and a build
-    // that predates it ignores the extra field rather than failing the row.
+    // The lighting mode is a fifth field, added after v1.2.0: 0 reflected,
+    // 1 lit across the layers, 2 lit through them. Optional in both
+    // directions -- a file without it loads as Reflected, a build that
+    // predates it ignores the extra field rather than failing the row, and
+    // v1.2.1's "1" meaning backlit still reads as a lit mode rather than
+    // silently becoming Reflected.
     //
     // Text on purpose. It is legible in a saved project, it diffs, and a
     // person can fix one by hand. Rows that do not parse are DROPPED rather

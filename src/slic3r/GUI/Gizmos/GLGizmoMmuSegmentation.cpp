@@ -13,6 +13,7 @@
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/MixedFilament.hpp"
+#include <numeric>   // std::gcd, for reducing ratio duplicates
 #include "slic3r/Utils/UndoRedo.hpp"
 #include "GLGizmoUtils.hpp"
 
@@ -96,6 +97,31 @@ std::vector<Slic3r::MixedBlend> GLGizmoMmuSegmentation::project_blends()
     return Slic3r::MixedFilaments::from_config(o->values).blends;
 }
 
+
+// Perceptual distance between two colours, in OKLab. Euclidean distance in RGB
+// is useless for this -- it rates a pair of dark colours as far apart as a pair
+// of light ones, so "nearest" picks something that plainly is not. OKLab was
+// built so that equal distances look equally different.
+static float oklab_distance(const ColorRGBA &p, const ColorRGBA &q)
+{
+    auto lin = [](float c) {
+        return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    };
+    auto lab = [&](const ColorRGBA &c, float out[3]) {
+        const float r = lin(c.r()), g = lin(c.g()), b = lin(c.b());
+        const float l = std::cbrt(0.4122214708f*r + 0.5363325363f*g + 0.0514459929f*b);
+        const float m = std::cbrt(0.2119034982f*r + 0.6806995451f*g + 0.1073969566f*b);
+        const float s = std::cbrt(0.0883024619f*r + 0.2817188376f*g + 0.6299787005f*b);
+        out[0] = 0.2104542553f*l + 0.7936177850f*m - 0.0040720468f*s;
+        out[1] = 1.9779984951f*l - 2.4285922050f*m + 0.4505937099f*s;
+        out[2] = 0.0259040371f*l + 0.7827717662f*m - 0.8086757660f*s;
+    };
+    float A[3], B[3];
+    lab(p, A); lab(q, B);
+    const float d0 = A[0]-B[0], d1 = A[1]-B[1], d2 = A[2]-B[2];
+    return std::sqrt(d0*d0 + d1*d1 + d2*d2);
+}
+
 // What a blend LOOKS like. Not a naive mean -- see MixedFilament.hpp. Two
 // opaque filaments alternated are mixed SPATIALLY, so the eye averages
 // radiance and the maths has to happen in linear light. Averaging the sRGB
@@ -115,7 +141,8 @@ ColorRGBA GLGizmoMmuSegmentation::blend_preview_color(const Slic3r::MixedBlend &
     for (const ColorRGBA &c : physical)
         hex.push_back(encode_color(c));
     const std::string out = Slic3r::mixed_blend_colour(b, hex,
-        b.backlit ? Slic3r::BlendOptics::Translucent : Slic3r::BlendOptics::Opaque);
+        b.lighting == Slic3r::MixedBlend::Lighting::ThroughLayers
+            ? Slic3r::BlendOptics::Translucent : Slic3r::BlendOptics::Opaque);
     ColorRGBA rgba = decode_color_to_float_array(out);
     rgba.a(1.0f);
     return rgba;
@@ -573,25 +600,6 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                         ? from_u8((_u8L("Filament ") + std::to_string(slot)))
                         : _L("Click and choose a filament"), max_tooltip_width);
 
-                // how many layers out of the cycle this one owns. 1:1 is a
-                // plain alternation; 1:3 gives one layer of this filament to
-                // three of the other, which is a quarter tone rather than a
-                // half. Five a side covers everything from 1:5 to 5:1 and
-                // every ratio between, which is what makes shading possible
-                // instead of just one flat mid-grey.
-                {
-                    int &w = (which == 0) ? m_mix_wa : m_mix_wb;
-                    for (int k = 1; k <= 5; ++k) {
-                        ImGui::SameLine();
-                        const std::string lab = std::to_string(k) +
-                            (which == 0 ? "##wa" : "##wb") + std::to_string(k);
-                        ImGui::RadioButton(lab.c_str(), &w, k);
-                        if (ImGui::IsItemHovered())
-                            m_imgui->tooltip(from_u8(_u8L("Layers per cycle: ")
-                                             + std::to_string(k)), max_tooltip_width);
-                    }
-                }
-
                 if (ImGui::BeginPopup(which == 0 ? "mix_pick_a" : "mix_pick_b")) {
                     for (size_t f = 1; f <= n_real; ++f) {
                         if (f > 1) ImGui::SameLine();
@@ -616,13 +624,74 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
             // the result, so you are never guessing what you are about to make
             const bool picked = m_mix_a >= 1 && m_mix_b >= 1;
             const bool same   = picked && m_mix_a == m_mix_b;
+            // ---- SHADE -------------------------------------------------
+            // One slider instead of ten radio buttons. Its stops are every
+            // DISTINCT ratio from 1:5 to 5:1 -- 19 of them, because 2:2 is
+            // 1:1 and 2:4 is 1:2 and a duplicate stop would do nothing.
+            //
+            // They are sorted by the lightness the pair actually produces,
+            // not by arithmetic, so dragging right always gets lighter
+            // whichever two filaments are loaded. You pick a shade and the
+            // ratio follows; the ratio is a label, not something to work out.
+            //
+            // The stops are NOT evenly spaced in colour, and that is the
+            // truth rather than a flaw: 3:2, 4:3 and 5:4 land within a few
+            // levels of each other on black and white. The swatch shows it.
+            if (picked && !same) {
+                std::vector<std::pair<int,int>> order;
+                for (int a = 1; a <= 5; ++a)
+                    for (int b = 1; b <= 5; ++b) {
+                        const int g = std::gcd(a, b);
+                        const std::pair<int,int> r{a / g, b / g};
+                        if (std::find(order.begin(), order.end(), r) == order.end())
+                            order.push_back(r);
+                    }
+                auto shade_of = [&](const std::pair<int,int> &r) {
+                    Slic3r::MixedBlend t;
+                    t.components.push_back(Slic3r::MixedComponent{(unsigned int)m_mix_a, r.first});
+                    t.components.push_back(Slic3r::MixedComponent{(unsigned int)m_mix_b, r.second});
+                    t.lighting = m_mix_lighting;
+                    const ColorRGBA c = blend_preview_color(t, physical);
+                    // perceived lightness, so the order matches the eye
+                    return 0.2126f * c.r() + 0.7152f * c.g() + 0.0722f * c.b();
+                };
+                std::stable_sort(order.begin(), order.end(),
+                    [&](const std::pair<int,int> &A, const std::pair<int,int> &B) {
+                        return shade_of(A) < shade_of(B);
+                    });
+
+                int idx = 0;
+                for (size_t k = 0; k < order.size(); ++k)
+                    if (order[k].first == m_mix_wa && order[k].second == m_mix_wb) { idx = int(k); break; }
+
+                ImGui::AlignTextToFramePadding();
+                m_imgui->text(_L("Shade"));
+                ImGui::SameLine();
+                ImGui::PushItemWidth(170.f * scale);
+                const std::string lab = std::to_string(order[idx].first) + ":"
+                                      + std::to_string(order[idx].second);
+                if (ImGui::SliderInt("###mix_shade", &idx, 0, int(order.size()) - 1, lab.c_str())) {
+                    idx = std::max(0, std::min(idx, int(order.size()) - 1));
+                    m_mix_wa = order[idx].first;
+                    m_mix_wb = order[idx].second;
+                }
+                ImGui::PopItemWidth();
+                if (ImGui::IsItemHovered())
+                    m_imgui->tooltip(_L("Drag for a lighter or darker shade of the same two "
+                                        "filaments. The label is the layer ratio it works out to."),
+                                     max_tooltip_width);
+            }
+
+            // Built AFTER the slider so the swatch shows the shade chosen on
+            // THIS frame. Built before it, the preview lagged one frame behind
+            // the drag.
             Slic3r::MixedBlend probe;
             if (picked) {
                 probe.components.push_back(
                     Slic3r::MixedComponent{(unsigned int)m_mix_a, std::max(1, m_mix_wa)});
                 probe.components.push_back(
                     Slic3r::MixedComponent{(unsigned int)m_mix_b, std::max(1, m_mix_wb)});
-                probe.backlit = m_mix_backlit;
+                probe.lighting = m_mix_lighting;
             }
             m_imgui->text("=");
             ImGui::SameLine();
@@ -643,7 +712,7 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                         const int qw = x.components[1].weight;
                         // 2/4 at 1:1 and 2/4 at 1:3 are two different greys,
                         // so the ratio is part of what makes a blend unique
-                        if (x.backlit == m_mix_backlit &&
+                        if (x.lighting == m_mix_lighting &&
                             ((p == m_mix_a && q == m_mix_b && pw == m_mix_wa && qw == m_mix_wb) ||
                              (p == m_mix_b && q == m_mix_a && pw == m_mix_wb && qw == m_mix_wa)))
                             dupe = true;
@@ -659,8 +728,10 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     nb.name = std::to_string(m_mix_a) + "/" + std::to_string(m_mix_b);
                     if (m_mix_wa != 1 || m_mix_wb != 1)
                         nb.name += " " + std::to_string(m_mix_wa) + ":" + std::to_string(m_mix_wb);
-                    if (m_mix_backlit)
-                        nb.name += " lit";
+                    if (m_mix_lighting == Slic3r::MixedBlend::Lighting::AcrossLayers)
+                        nb.name += " lit~";
+                    else if (m_mix_lighting == Slic3r::MixedBlend::Lighting::ThroughLayers)
+                        nb.name += " lit|";
                     ConfigOptionStrings *o = pb->project_config
                         .option<ConfigOptionStrings>("mixed_filament_defs", true);
                     o->values.push_back(Slic3r::mixed_blend_to_string(nb));
@@ -669,7 +740,7 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     m_selected_extruder_idx = int(m_extruders_colors.size()) - 1;
                     m_mix_a = m_mix_b = 0;
                     m_mix_wa = m_mix_wb = 1;
-                    m_mix_backlit = false;
+                    m_mix_lighting = Slic3r::MixedBlend::Lighting::Reflected;
                 }
             }
             if (ImGui::IsItemHovered()) {
@@ -687,10 +758,21 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                 m_imgui->tooltip(from_u8(tip), max_tooltip_width);
             }
 
-            // Backlit. Only the PREDICTION changes -- the layers alternate
-            // identically either way -- so this is safe to toggle at any time
-            // and can never affect a slice.
-            m_imgui->bbl_checkbox(_L("Backlit (lit from inside)"), m_mix_backlit);
+            // How it will be LOOKED AT. Only the prediction changes -- the
+            // layers alternate identically whichever is chosen -- so this is
+            // safe to change at any time and can never affect a slice.
+            // Reflected and "across" share arithmetic today; they are separate
+            // because they are different physics and will diverge once
+            // per-filament transmission is measurable.
+            {
+                int lit = (int)m_mix_lighting;
+                ImGui::AlignTextToFramePadding();
+                m_imgui->text(_L("Seen as"));
+                ImGui::SameLine(); ImGui::RadioButton(_L("Reflected").c_str(), &lit, 0);
+                ImGui::SameLine(); ImGui::RadioButton(_L("Lit across layers").c_str(), &lit, 1);
+                ImGui::SameLine(); ImGui::RadioButton(_L("Lit through layers").c_str(), &lit, 2);
+                m_mix_lighting = (Slic3r::MixedBlend::Lighting)lit;
+            }
             if (ImGui::IsItemHovered())
                 m_imgui->tooltip(_L("For a lamp, shade or anything with an LED inside. "
                                     "Light passes THROUGH the layers instead of reflecting "
@@ -699,6 +781,163 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                                     "only, never the G-code. Needs thin or translucent "
                                     "walls to show -- a solid black filament passes no "
                                     "light at all."), max_tooltip_width);
+
+            // ---- MATCH A COLOUR ----------------------------------------
+            // The other way round: say what you want and be told how to get
+            // it. With four filaments there are not four colours available --
+            // there are four solids plus every pair at every distinct ratio,
+            // which is 4 + 6*19 = 118 candidates. Searching all of them is
+            // trivial and finds things no one would think to try, like a
+            // usable brown out of red and black.
+            ImGui::Separator();
+            ImGui::AlignTextToFramePadding();
+            m_imgui->text(_L("Match a colour"));
+            ImGui::SameLine();
+            ImGui::PushItemWidth(120.f * scale);
+            ImGui::ColorEdit3("###mix_target", m_mix_target,
+                              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueBar);
+            ImGui::PopItemWidth();
+            ImGui::SameLine();
+            if (m_imgui->button(_L("Find closest"))) {
+                const ColorRGBA want(m_mix_target[0], m_mix_target[1], m_mix_target[2], 1.f);
+                float best = 1e9f;
+                int ba = 0, bb = 0, bwa = 1, bwb = 1;
+                for (size_t i = 1; i <= n_real; ++i)
+                    for (size_t j = i + 1; j <= n_real; ++j)
+                        for (int wa = 1; wa <= 5; ++wa)
+                            for (int wb = 1; wb <= 5; ++wb) {
+                                Slic3r::MixedBlend t;
+                                t.components.push_back(Slic3r::MixedComponent{(unsigned int)i, wa});
+                                t.components.push_back(Slic3r::MixedComponent{(unsigned int)j, wb});
+                                t.lighting = m_mix_lighting;
+                                const float d = oklab_distance(want, blend_preview_color(t, physical));
+                                if (d < best) { best = d; ba = int(i); bb = int(j); bwa = wa; bwb = wb; }
+                            }
+                // A solid can beat every blend, and saying so is more useful
+                // than inventing a mix that is worse than a filament already
+                // loaded. Reported by leaving the slots empty.
+                int bsolid = 0;
+                for (size_t i = 1; i <= n_real; ++i) {
+                    const float d = oklab_distance(want, physical[i-1]);
+                    if (d < best) { best = d; bsolid = int(i); }
+                }
+                if (bsolid) { m_mix_a = m_mix_b = 0; m_mix_match_note = bsolid; }
+                else        { m_mix_a = ba; m_mix_b = bb; m_mix_wa = bwa; m_mix_wb = bwb; m_mix_match_note = 0; }
+                m_mix_match_dist = best;
+            }
+            if (ImGui::IsItemHovered())
+                m_imgui->tooltip(_L("Searches every pair of loaded filaments at every ratio "
+                                    "and fills in whichever comes closest, judged in OKLab so "
+                                    "'closest' means closest to the eye. Predicted, not measured."),
+                                 max_tooltip_width);
+            if (m_mix_match_dist >= 0.f) {
+                ImGui::SameLine();
+                if (m_mix_match_note > 0)
+                    m_imgui->text(from_u8(_u8L("Filament ") + std::to_string(m_mix_match_note)
+                                  + _u8L(" on its own is closer than any mix")));
+                else {
+                    // A raw OKLab distance means nothing to anyone, and the
+                    // number alone cannot say "this did not work". The bands
+                    // are the usual perceptual ones: under 2 nobody can tell
+                    // them apart, past 10 they are plainly different colours.
+                    // Saying so is the whole value -- asking for a magenta you
+                    // have no filament for should tell you that, not hand you
+                    // a ratio and let you print it.
+                    const int d = (int)std::lround(m_mix_match_dist * 100.f);
+                    const char *verdict = d <= 2  ? "spot on"
+                                        : d <= 5  ? "very close"
+                                        : d <= 10 ? "close"
+                                        : d <= 20 ? "noticeably different"
+                                                  : "nothing like it -- you have no filament near this";
+                    m_imgui->text(from_u8(_u8L("closest mix: ") + verdict
+                                  + " (" + std::to_string(d) + ")"));
+                }
+            }
+
+            // ---- FINER LAYERS WHERE IT IS BLENDED ----------------------
+            // A blend's bands are as wide as the layer height, so halving the
+            // layer height halves them. Doing that to the whole model doubles
+            // the print; doing it only where a blend actually is costs only
+            // that band.
+            //
+            // No new slicing machinery: a per-Z layer height is already a
+            // supported feature (the height range modifier), and the slicer
+            // builds its Z list from layer_config_ranges. So this works out
+            // which Z ranges carry blend paint and writes ranges for them.
+            if (!have.empty() && m_imgui->button(_L("Finer layers on blends"))) {
+                const ModelObject *mo = m_c->selection_info() ? m_c->selection_info()->model_object() : nullptr;
+                ModelObject *mo_edit = const_cast<ModelObject *>(mo);
+                const size_t n_phys = m_extruders_colors.size() - m_blend_count;
+                double lh = 0.2;
+                if (PresetBundle *pb = wxGetApp().preset_bundle)
+                    if (auto *o = pb->prints.get_edited_preset().config.option<ConfigOptionFloat>("layer_height"))
+                        lh = o->value;
+
+                // Z spans of every triangle painted with a blend state. Done
+                // per volume and pushed through that volume's transform,
+                // because a selector's coordinates are the volume's own.
+                std::vector<std::pair<double,double>> spans;
+                for (size_t i = 0; i < m_triangle_selectors.size(); ++i) {
+                    if (!m_triangle_selectors[i] || mo == nullptr || i >= mo->volumes.size()) continue;
+                    const Transform3d trafo = mo->volumes[i]->get_matrix();
+                    for (size_t st = n_phys; st < m_extruders_colors.size(); ++st) {
+                        const indexed_triangle_set its =
+                            m_triangle_selectors[i]->get_facets((EnforcerBlockerType)(st + 1));
+                        if (its.indices.empty()) continue;
+                        double lo = 1e9, hi = -1e9;
+                        for (const Vec3f &v : its.vertices) {
+                            const double z = (trafo * v.cast<double>()).z();
+                            lo = std::min(lo, z); hi = std::max(hi, z);
+                        }
+                        if (hi > lo) spans.emplace_back(lo, hi);
+                    }
+                }
+                // Merge only TRUE overlaps. Merging anything within a layer
+                // height of each other would swallow the gap between two
+                // separate blended bands and halve the solid colour between
+                // them for nothing.
+                std::sort(spans.begin(), spans.end());
+                std::vector<std::pair<double,double>> merged;
+                for (const auto &sp : spans) {
+                    if (!merged.empty() && sp.first <= merged.back().second)
+                        merged.back().second = std::max(merged.back().second, sp.second);
+                    else
+                        merged.push_back(sp);
+                }
+                int added = 0; double total = 0.0;
+                if (mo_edit) for (const auto &sp : merged) {
+                    // NEAREST layer boundary, not outward. Rounding outward
+                    // put the 0.2 -> 0.1 transition a layer or two clear of
+                    // the paint, out in the solid colour -- which is the worst
+                    // place for it. A layer height change is a step in
+                    // volumetric flow, and a flow step mid-run on one head
+                    // shows at the seam. On a COLOUR boundary the head changes
+                    // anyway, and the prime that comes with the change
+                    // re-establishes flow, so the step costs nothing.
+                    //
+                    // So the range ends where the paint ends, to within half a
+                    // layer. The price is that the blend's last band can be
+                    // clipped short; a visible line in solid colour is worse.
+                    const double z0 = std::max(0.0, std::round(sp.first / lh) * lh);
+                    const double z1 = std::round(sp.second / lh) * lh;
+                    if (z1 - z0 < lh) continue;
+                    ModelConfig &cfg = mo_edit->layer_config_ranges[{z0, z1}];
+                    cfg.set_key_value("layer_height", new ConfigOptionFloat(lh / 2.0));
+                    ++added; total += z1 - z0;
+                }
+                m_finer_note = added;
+                m_finer_mm   = total;
+            }
+            if (ImGui::IsItemHovered())
+                m_imgui->tooltip(_L("Halves the layer height over the Z range that actually carries "
+                                    "a blend, and nowhere else. Narrower bands blend better; the "
+                                    "extra time is paid only over that band. Adds height ranges you "
+                                    "can see and delete in the object list."), max_tooltip_width);
+            if (m_finer_note > 0) {
+                ImGui::SameLine();
+                m_imgui->text(from_u8(std::to_string(m_finer_note) + _u8L(" range(s), ")
+                              + std::to_string((int)std::lround(m_finer_mm)) + _u8L(" mm halved")));
+            }
 
             // take the most recent one back off, for when one gets made by mistake
             if (!have.empty()) {
@@ -741,6 +980,84 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
 
         // ORCA: Add Remap and Cancel buttons (outside the panel)
         m_imgui->disabled_begin(!has_mapping); // disable when no mapping
+        // ---- AUTO-MATCH ------------------------------------------------
+        // The answer to "this model has more colours than I have toolheads".
+        // Orca currently makes you pick a target for every source by hand, and
+        // on a ten-colour model that is ten judgement calls about which of your
+        // four filaments is least wrong.
+        //
+        // It does not have to be four. Four filaments give four solids plus
+        // every pair at every distinct ratio, and a blend that lands closer
+        // than any solid is worth creating. So this searches both, creates the
+        // blends it needs while slots remain, and fills the whole table.
+        //
+        // Judged in OKLab. Nearest in RGB is not nearest to the eye.
+        if (m_imgui->button(_L("Auto-match"))) {
+            const size_t n_real = m_extruders_colors.size() - m_blend_count;
+            const std::vector<ColorRGBA> physical(m_extruders_colors.begin(),
+                                                  m_extruders_colors.begin() + n_real);
+            PresetBundle *pb = wxGetApp().preset_bundle;
+            ConfigOptionStrings *opt = pb ? pb->project_config
+                .option<ConfigOptionStrings>("mixed_filament_defs", true) : nullptr;
+
+            for (size_t src : m_used_filaments) {
+                if (src >= m_extruders_colors.size()) continue;
+                // A source that IS one of the real filaments is already
+                // printable; leave it alone rather than remapping it to a
+                // blend that merely looks similar.
+                if (src < n_real) { m_extruder_remap[src] = src; continue; }
+
+                const ColorRGBA want = m_extruders_colors[src];
+
+                // best existing target, solids and blends already made
+                float best = 1e9f; size_t best_i = src;
+                for (size_t t = 0; t < m_extruders_colors.size(); ++t) {
+                    if (t == src) continue;
+                    const float d = oklab_distance(want, m_extruders_colors[t]);
+                    if (d < best) { best = d; best_i = t; }
+                }
+
+                // can a NEW blend beat it? Only worth the slot if it is
+                // meaningfully better -- 0.02 in OKLab is about the point two
+                // colours stop looking the same.
+                float bd = 1e9f; int ba = 0, bb = 0, bwa = 1, bwb = 1;
+                const bool room = m_extruders_colors.size() < GLGizmoMmuSegmentation::EXTRUDERS_LIMIT;
+                if (room && opt) {
+                    for (size_t i = 1; i <= n_real; ++i)
+                        for (size_t j = i + 1; j <= n_real; ++j)
+                            for (int wa = 1; wa <= 5; ++wa)
+                                for (int wb = 1; wb <= 5; ++wb) {
+                                    Slic3r::MixedBlend t;
+                                    t.components.push_back(Slic3r::MixedComponent{(unsigned int)i, wa});
+                                    t.components.push_back(Slic3r::MixedComponent{(unsigned int)j, wb});
+                                    const float d = oklab_distance(want, blend_preview_color(t, physical));
+                                    if (d < bd) { bd = d; ba = int(i); bb = int(j); bwa = wa; bwb = wb; }
+                                }
+                }
+                if (ba && bd < best - 0.02f) {
+                    Slic3r::MixedBlend nb;
+                    nb.components.push_back(Slic3r::MixedComponent{(unsigned int)ba, bwa});
+                    nb.components.push_back(Slic3r::MixedComponent{(unsigned int)bb, bwb});
+                    nb.name = std::to_string(ba) + "/" + std::to_string(bb)
+                            + " " + std::to_string(bwa) + ":" + std::to_string(bwb);
+                    opt->values.push_back(Slic3r::mixed_blend_to_string(nb));
+                    this->init_extruders_data();
+                    m_extruder_remap.resize(m_extruders_colors.size());
+                    for (size_t k = 0; k < m_extruder_remap.size(); ++k)
+                        if (m_extruder_remap[k] == 0 && k != 0) m_extruder_remap[k] = k;
+                    best_i = m_extruders_colors.size() - 1;
+                }
+                m_extruder_remap[src] = best_i;
+            }
+        }
+        if (ImGui::IsItemHovered())
+            m_imgui->tooltip(_L("Fills the table below by colour. Searches your loaded filaments "
+                                "and every blend they can make, creates the blends that land "
+                                "closer than any solid, and maps each extra colour to the "
+                                "nearest. Predicted colours, not measured -- check it before "
+                                "you print."), max_tooltip_width);
+        ImGui::SameLine();
+
         if (m_imgui->button(m_desc.at("remap"))) {
             this->remap_filament_assignments();
             // Reset mapping to identity after apply

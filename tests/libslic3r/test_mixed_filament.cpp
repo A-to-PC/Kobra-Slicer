@@ -284,13 +284,13 @@ TEST_CASE("A blend naming a filament that is not loaded does not crash",
 // first test below is the one that matters.
 // ---------------------------------------------------------------------------
 
-TEST_CASE("Backlit changes the predicted colour and NOTHING else", "[MixedFilament]")
+TEST_CASE("Lighting mode changes the predicted colour and NOTHING else", "[MixedFilament]")
 {
     MixedFilaments off, on;
     MixedBlend b;
     b.components = {MixedComponent{1, 1}, MixedComponent{2, 1}};
     off.blends.push_back(b);
-    b.backlit = true;
+    b.lighting = MixedBlend::Lighting::ThroughLayers;
     on.blends.push_back(b);
 
     // identical resolution on every layer, which is what the slicer uses
@@ -300,7 +300,7 @@ TEST_CASE("Backlit changes the predicted colour and NOTHING else", "[MixedFilame
         CHECK(off.resolve_perimeter(3, 2, 7, perim) == on.resolve_perimeter(3, 2, 7, perim));
 }
 
-TEST_CASE("Backlit black and white goes dark, reflective does not", "[MixedFilament]")
+TEST_CASE("Through-layers black and white goes dark, reflected does not", "[MixedFilament]")
 {
     const std::vector<std::string> fil = {"#000000", "#FFFFFF"};
     MixedBlend b;
@@ -316,44 +316,55 @@ TEST_CASE("Backlit black and white goes dark, reflective does not", "[MixedFilam
     CHECK(l < r);
 }
 
-TEST_CASE("The backlit flag survives a save and reload", "[MixedFilament]")
+TEST_CASE("The lighting mode survives a save and reload", "[MixedFilament]")
 {
     MixedBlend b;
     b.components = {MixedComponent{2, 1}, MixedComponent{4, 3}};
     b.name    = "shade";
-    b.backlit = true;
+    b.lighting = MixedBlend::Lighting::ThroughLayers;
 
     MixedBlend back;
     REQUIRE(mixed_blend_from_string(mixed_blend_to_string(b), back));
-    CHECK(back.backlit);
+    CHECK(back.lighting == MixedBlend::Lighting::ThroughLayers);
     CHECK(back.components == b.components);
     CHECK(back.name == "shade");
     CHECK(back == b);
 
-    b.backlit = false;
+    b.lighting = MixedBlend::Lighting::Reflected;
     REQUIRE(mixed_blend_from_string(mixed_blend_to_string(b), back));
-    CHECK_FALSE(back.backlit);
+    CHECK(back.lighting == MixedBlend::Lighting::Reflected);
 }
 
-TEST_CASE("A v1.2.0 project without the field loads as not backlit", "[MixedFilament]")
+TEST_CASE("A v1.2.0 project without the field loads as reflected", "[MixedFilament]")
 {
     MixedBlend b;
     REQUIRE(mixed_blend_from_string("2,4;1,1;;2/4", b));
-    CHECK_FALSE(b.backlit);
+    CHECK(b.lighting == MixedBlend::Lighting::Reflected);
     CHECK(b.components.size() == 2);
     CHECK(b.name == "2/4");
 
     // and a row from some future build with more fields still parses
     MixedBlend f;
-    REQUIRE(mixed_blend_from_string("2,4;1,1;;2/4;1;something;else", f));
-    CHECK(f.backlit);
+    REQUIRE(mixed_blend_from_string("2,4;1,1;;2/4;2;something;else", f));
+    CHECK(f.lighting == MixedBlend::Lighting::ThroughLayers);
 }
 
-TEST_CASE("Two blends of the same pair differing only in backlit are not equal",
+TEST_CASE("Two blends of the same pair differing only in lighting are not equal",
           "[MixedFilament]")
 {
     MixedBlend a, b;
     a.components = b.components = {MixedComponent{1, 1}, MixedComponent{2, 1}};
-    b.backlit = true;
+    b.lighting = MixedBlend::Lighting::ThroughLayers;
     CHECK_FALSE(a == b);
+}
+
+TEST_CASE("A v1.2.1 file's backlit flag still reads as through-layers", "[MixedFilament]")
+{
+    // v1.2.1 wrote ";1" to mean backlit, which meant light through the stack.
+    // The field is now a 3-way mode where 2 is that case, so "1" has to be
+    // read as ThroughLayers or every existing backlit blend would silently
+    // revert to a reflected prediction on load.
+    MixedBlend b;
+    REQUIRE(mixed_blend_from_string("2,4;1,1;;2/4 lit;1", b));
+    CHECK(b.lighting == MixedBlend::Lighting::ThroughLayers);
 }
