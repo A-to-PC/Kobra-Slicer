@@ -170,6 +170,15 @@ otherwise single-colour part; the fuller the plate, the closer the cost runs to 
   separates at 60° holds to about 75°. Curved or organic work wants finer layers; a flat-sided
   part is fine at 0.2 mm.
 
+- **The swatch is slightly optimistic about lightness when you halve the layers.** Observed on
+  the first print: at 0.1 mm a white layer is thin enough to see the black beneath it. The
+  prediction assumes opaque layers -- light bounces off and the eye averages two patches side
+  by side, which is why black and white at 1:1 predicts about `#BCBCBC`. Once a layer passes
+  light, some of it goes *through* into the layer below and the dark component counts for more.
+  So a halved blend prints a shade darker than the preview shows. Not a fault in the result,
+  which may well look better for it -- just something to allow for if you are matching a
+  specific colour. Pick a ratio a step lighter than the swatch says.
+
 - **Finer layers is the whole Z band, not the painted area.** A printed layer has one height
   for everything in it, so every part of the object at those heights prints at the finer height
   too. No layer-based slicer can do otherwise. It is worth it where the painted region is most

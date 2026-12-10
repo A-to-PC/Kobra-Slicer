@@ -120,6 +120,13 @@ layer height does not pause on every layer.
   plate to share one layer height profile. This no longer arises on the C5, where the tower is
   now off by default.
 
+- **The swatch is slightly optimistic about lightness when you halve the layers.** At 0.1 mm a
+  white layer is thin enough to see the black beneath it, so some light passes through instead
+  of bouncing off and the dark component counts for more than the prediction allows. A halved
+  blend prints a shade darker than the preview shows. Not a fault in the result -- it may look
+  better for it -- but worth allowing for if you are matching a specific colour. Observed on the
+  first test print, not yet measured.
+
 - **Blends read best on vertical walls.** Visible band width is the layer height divided by the
   cosine of the surface angle, so a 0.1 mm layer on a 60 degree slope still shows a 0.2 mm band.
   Orientation matters more than layer height: stand the blended face up.
