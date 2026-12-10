@@ -1,6 +1,7 @@
 #include "ClipperUtils.hpp"
 #include "Model.hpp"
 #include "Print.hpp"
+#include "MixedFilament.hpp"
 
 #include <boost/log/trivial.hpp>
 #include <cfloat>
@@ -1687,10 +1688,41 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     used_facet_states[state_idx] |= volume_used_facet_states[state_idx];
             }
 
+            // A BLEND IS NOT A TOOL. It is a painted state above the physical
+            // filament count, and apply_mm_segmentation folds it down onto the
+            // real filaments its recipe names before it ever looks a region up.
+            // So a painted region has to exist for THOSE filaments, not only
+            // for the blend's own id.
+            //
+            // List the blend id alone and the folded polygons find no region of
+            // their own. They are still subtracted from the base region and
+            // never put back, so the blended area is dropped from the slice.
+            // Where a blend covers part of a layer the rest still prints and it
+            // passes for the paint not working; where it covers a whole cross
+            // section the layer comes out empty and disappears from the G-code,
+            // leaving a void in the part.
+            //
+            // This looked like it worked whenever the model also painted those
+            // filaments directly somewhere else, because then the regions
+            // already existed and the folded polygons had somewhere to land.
+            // That is luck, not design, and it is why a blend on its own fails
+            // while the same blend beside solid painted colours does not.
+            const MixedFilaments mixed = MixedFilaments::from_config(m_config.mixed_filament_defs.values);
             for (size_t state_idx = static_cast<size_t>(EnforcerBlockerType::Extruder1); state_idx < used_facet_states.size(); ++state_idx) {
-                if (used_facet_states[state_idx])
-                    painting_extruders.emplace_back(state_idx);
+                if (! used_facet_states[state_idx])
+                    continue;
+                painting_extruders.emplace_back((unsigned int)state_idx);
+                if (const MixedBlend *blend = mixed.find((unsigned int)state_idx, num_extruders); blend != nullptr)
+                    for (const MixedComponent &c : blend->components)
+                        if (c.filament_id >= 1 && c.filament_id <= (unsigned int)num_extruders)
+                            painting_extruders.emplace_back(c.filament_id);
             }
+            // The slicing loop picks a region with find_if(extruder_id >= n)
+            // over this list, so duplicates are harmless but ascending order
+            // is not optional.
+            std::sort(painting_extruders.begin(), painting_extruders.end());
+            painting_extruders.erase(std::unique(painting_extruders.begin(), painting_extruders.end()),
+                                     painting_extruders.end());
         }
         if (model_object_status.print_object_regions_status == ModelObjectStatus::PrintObjectRegionsStatus::Valid) {
             // Verify that the trafo for regions & volume bounding boxes thus for regions is still applicable.
