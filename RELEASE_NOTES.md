@@ -1,127 +1,129 @@
 # Kobra Slicer — Release Notes
 
-## v1.2.2 - in progress, not yet released
+## v1.2.2 - 10/12/2026
 
-Finer layers where a blend actually is, and a plainer account of how blends work.
+Finer layers where you ask for them, with or without a blend.
+
+> ### Windows is the only tested platform
+>
+> The Windows installer was built, installed and printed from before this release went out.
+> **The macOS and Linux builds are produced by CI and have never been run by anyone.** They
+> compile; that is the whole of what is known about them. Nobody on this project owns a Mac
+> and Linux has not been smoke-tested either.
+>
+> They are published because an untested build someone can try beats no build at all. If you
+> run either, please say so in an [issue](https://github.com/A-to-PC/Kobra-Slicer/issues) or a
+> [discussion](https://github.com/A-to-PC/Kobra-Slicer/discussions), working or not.
 
 ### How a blend works, start to finish
 
-This caught out the person who wrote the feature, so it is worth stating outright.
+Worth stating plainly, because it is not obvious and it caught out the person who wrote it.
 
-**Making a mix does not colour anything.** The Mix panel builds a new colour and adds it to
-the filament row as an extra swatch, numbered above your real filaments. On a four filament
-machine your blends are 5, 6, 7 and so on. That is all Mix does. Nothing on the model changes.
+**Making a mix does not colour anything.** The Mix panel builds a colour and adds it to the
+filament row as an extra swatch, numbered above your real filaments. On a four filament
+machine your blends are 5, 6, 7 and so on. Nothing on the model changes.
 
-**You then paint with it, exactly like any other filament.** Select the blend's swatch and
-paint. Until something is painted with it, the blend is only a colour sitting in a list, and
-the tools below have nothing to work on.
+**You then paint with it**, like any other filament. Until something is painted with it, a
+blend is only a colour in a list.
 
-**The printer has no such filament, so the slicer alternates layers instead.** A blend of
-white and black at 1:3 prints one white layer to every three black. From any normal distance
-the eye averages them and reads one colour. This is why it costs almost nothing on the
-Creator 5 Pro: four independent nozzles mean a tool change is a mechanical swap, with no melt
-zone to flush.
+**The printer has no such filament, so the slicer alternates layers.** White and black at 1:3
+prints one white layer to every three black. From a normal distance the eye averages them.
+On the Creator 5 Pro this costs almost nothing: four independent nozzles mean a tool change
+is a mechanical swap with no melt zone to flush.
 
-### Added
+### Finer layers
 
-- **Finer layers on blends.** A tickbox that halves the layer height over the Z range carrying
-  blend paint, and nowhere else. A blend's bands are as wide as the layer height, so halving it
-  doubles the number of alternations in the same wall and the colour reads as a colour sooner.
-  Doubling the layer count over the whole model would roughly double the print; this pays for
-  it only over the blended band.
+A blend's bands are as wide as the layer height, so halving the layer height halves them and
+the colour reads as a colour sooner. The same is true of plain layer lines on a curve.
 
-  **It halves the whole object across that Z band, not only the painted part.** A printed layer
-  has one height for everything in it, so there is no way to run 0.1 on the boot and 0.2 on the
-  trousers at the same height. If a blend sits between 10 and 40 mm, everything on that object
-  between 10 and 40 mm prints at 0.1. Separate objects are unaffected.
+**On a blend:** tick *Finer layers over its Z band* in the Mix panel. The setting belongs to
+the blend, so a deliberately striped shirt can stay coarse while a hat on the same model goes
+fine.
 
-  Ticked means that object is halved right now. The state is read back from the object rather
-  than remembered, so it stays correct after saving and reopening. Unticking removes the
-  ranges. They also appear in the object list, where they can be edited or deleted one at a
-  time.
+**Without a blend:** there is a new **Finer layers** tool in the toolbar. Paint the top of a
+dome, a face, anywhere the layer lines show, and that part prints in thinner layers. No colour
+changes, no second filament is needed, and it works with a single filament loaded — which is
+the case it is most useful for, since a single-colour print has no other way to smooth a
+shallow curve. It has its own paint channel, like seam and support painting, and travels in
+the 3MF.
 
-  **Half, and only half.** Two reasons, both hard limits rather than preferences. The Flashforge
-  profiles set a minimum layer height of 0.08 mm, so a third of 0.2 mm is 0.067 mm and below
-  what the machine will accept. And 0.1 divides 0.2 exactly, where 0.08 does not: at 0.08 you
-  get two and a half sublayers per layer, so the band ends on a partial layer and the flow step
-  lands mid wall. Half clears the floor and fits exactly.
+**Each painted region gets its own band.** Two boots at different heights produce two bands,
+not one covering the leg between them. Regions closer together than two layers are treated as
+one, because paint is rarely a solid sheet of triangles and a comb of alternating layer
+heights is worse than doing nothing.
 
-  The range edges snap to the nearest layer boundary, which puts the change of layer height on
-  a boundary where the colour changes anyway. A tool change primes the nozzle, so the step in
-  flow costs nothing there. Landed mid colour it would show at the seam.
+**It is the whole Z band, not the painted area.** A printed layer has one height for
+everything in it, so every part of the object at those heights is halved too. There is no way
+around that in any layer-based slicer. It earns its cost where the painted region is most of
+the cross section — a vase, a shade, a sign, a dome — and is poor value on a small detail of a
+large part.
 
-- **Shade slider.** Pick two filaments and drag one slider. It runs dark to light through all
-  19 distinct ratios, showing the predicted colour as you go. Weights of 1 to 5 give 19 real
-  ratios rather than 25, because 2:2 is 1:1 and 2:4 is 1:2 and those produce identical G-code.
+**Half, and only half, for blends.** The Flashforge profiles set a minimum layer height of
+0.08 mm, so a third of 0.2 mm is below what the machine accepts. And 0.1 divides 0.2 exactly
+where 0.08 does not: at a third you get two and a half sublayers per layer and the band ends
+on a partial one. The paint tool offers a third and a quarter as well, and says so when the
+result falls under your printer's minimum.
 
-- **Three ways of being looked at**, replacing the single backlit tick. The same stack of layers
-  mixes by two completely different physics depending on how light crosses it, and the old flag
-  could not tell the two lit cases apart.
+### Two things it changes for you
 
-  *Reflected* is an opaque surface in room light. The eye averages two patches side by side, so
-  the maths is a mean in linear light and black with white at 1:1 reads about `#BCBCBC`.
+Both happen without asking, because the alternative is worse.
 
-  *Lit across layers* is an LED inside a wall. The layers are still side by side in your view,
-  they do not stack in the light path, so the arithmetic is the same as reflected.
+**Supports stop using their own layer height** as soon as a band is written. Left independent,
+the sequence inside a 0.1 band reads object, object, support at 0.2, object, object — a layer
+height change at every support layer, each one a step in flow that needs the nozzle parked and
+re-primed. That is a park every two layers for the height of the band. Orca already turns the
+same setting off when a prime tower is enabled, for the same reason.
 
-  *Lit through layers* is a flat backlit sign seen face on. Light passes through every layer in
-  series, the transmittances multiply, and the dark filament dominates brutally. Black with
-  white at 1:1 goes near black. This is the only case where the layers genuinely mix optically
-  rather than the eye doing it.
+**A 0.5 second pause at each band edge.** A layer height change is a step in volumetric flow
+and the nozzle is still pressurised for the height it is leaving, so the first extrusion at the
+new height is wrong until it settles. Retracting and pausing drops the pressure to zero first.
+It is skipped automatically wherever a tool change already parks the head, so blends never see
+it. Adjustable under *Quality → Pause on layer height change*, with a threshold so adaptive
+layer height does not pause on every layer.
 
-  As before it changes the predicted swatch only. The layers alternate identically whichever is
-  chosen, and a test checks that on every layer.
+### Also in this release
 
-- **Match a colour.** Give it a target colour and it searches every pair at every ratio, plus
-  the solids, and tells you how close the best one gets in plain words, from "spot on" to
-  "nothing like it". Judged in OKLab, because nearest in RGB is not nearest to the eye.
+- **Shade slider** in place of the ratio buttons. Pick two filaments, drag one slider. It runs
+  dark to light through all 19 distinct ratios, showing the predicted colour. Weights of 1 to 5
+  give 19 real ratios rather than 25, because 2:2 is 1:1 and 2:4 is 1:2 and those produce
+  identical G-code.
 
-- **Auto-match** does the same for every filament in an imported project at once, and only
-  proposes a blend where one beats every solid by a clear margin.
+- **Three ways of being looked at**, replacing the single backlit tick. *Reflected* is an
+  opaque surface in room light, where the eye averages two patches side by side. *Lit across
+  layers* is an LED inside a wall: the layers are still side by side in your view, so the
+  arithmetic is the same. *Lit through layers* is a flat backlit sign seen face on, where light
+  passes through every layer in series and the dark filament dominates. It changes the
+  predicted swatch only; the layers alternate identically either way.
 
-### Fixed
+- **Match a colour.** Give it a target and it searches every pair at every ratio plus the
+  solids, then says how close the best one is in plain words. Judged in OKLab, because nearest
+  in RGB is not nearest to the eye. **Auto-match** does the same for every filament in an
+  imported project at once.
 
-- **The prime tower is off by default on the Creator 5 and C5 Pro**, where it never should have
-  been on. The nine C5 process profiles set `enable_prime_tower` to 1, carried over from the
-  AD5M Pro profile they were derived from. That is right for the AD5M Pro, which is a single
-  nozzle machine with a filament station: every colour change drags the previous colour through
-  one shared melt zone, and the tower is where that gets flushed out.
+- **The prime tower is off by default on the Creator 5 and C5 Pro.** The nine C5 process
+  profiles set it on, carried over from the AD5M Pro profiles they were derived from. That is
+  right for the AD5M Pro, a single nozzle machine with a filament station where every colour
+  change drags the previous colour through one shared melt zone. The C5 has four independent
+  nozzles and nothing shared, so there is nothing to flush, and the machine purges on each head
+  change by itself. Measured 1-for-1 on four plates of the same model: 16 hr 22 m with the
+  tower, 14 hr 44 m without. Tick it back on in Process if you want it.
 
-  The C5 and C5 Pro have four independent nozzles and `single_extruder_multi_material` is 0.
-  Nothing is shared, so there is nothing to flush, and the machine runs its own purge on each
-  head change regardless. The tower was printing roughly 40 mm3 per tool change to accomplish
-  nothing.
+### Known limitations
 
-  It hurt most with blends, which change tool on every single layer. It also blocked them
-  outright: the prime tower requires every object on the plate to share one layer height
-  profile, so halving the layers over a blend produced "The prime tower is only supported if
-  all objects have the same variable layer height" and the plate would not slice.
+- **Finer layers will not slice with organic supports.** Variable layer height and organic tree
+  supports are mutually exclusive in Orca. Watch for the style named **Default**: its full label
+  is *Default (Grid/Organic)* and the panel truncates it, so it looks like Grid, but for a tree
+  support type Orca resolves it to organic. **Tree Slim, Tree Strong and Tree Hybrid all work**,
+  as do normal non-tree supports.
 
-  Tick it back on in Process if you want it. Nothing else about the profiles changed.
+- **Finer layers cannot be used with a prime tower.** A prime tower requires every object on a
+  plate to share one layer height profile. This no longer arises on the C5, where the tower is
+  now off by default.
 
-### Worth knowing before you rely on any of this
+- **Blends read best on vertical walls.** Visible band width is the layer height divided by the
+  cosine of the surface angle, so a 0.1 mm layer on a 60 degree slope still shows a 0.2 mm band.
+  Orientation matters more than layer height: stand the blended face up.
 
-**Orientation beats layer height.** The visible width of a band is the layer height divided by
-the cosine of the surface angle from vertical. A vertical wall at 0.1 mm shows a 0.1 mm band,
-but the same layer on a 60 degree slope shows 0.2 mm. Roughly, stripes stop resolving past
-about 69 cm at 0.2 mm and about 34 cm at 0.1 mm, so on a curved part the vertical sides can
-look like solid colour while the domed top still gives it away. If a blend has to be
-convincing, stand the blended face up.
-
-**A smaller nozzle does not help as much as it sounds.** The 0.25 and 0.4 Flashforge profiles
-share the same 0.08 mm minimum layer height. The 0.25 only lowers the maximum. It makes 0.08
-comfortable rather than extreme, which is worth a few centimetres of viewing distance, not a
-transformation.
-
-**Finer layers will not slice with organic supports.** Variable layer height and organic tree
-supports are mutually exclusive in Orca, and you get *"Variable layer height is not supported
-with Organic supports."* Watch out for the style named **Default**: its full label is *Default
-(Grid/Organic)* and the panel truncates it to *Default (Gri...*, so it looks like Grid, but for
-a tree support type Orca resolves Default to organic and the rule catches it. **Tree Slim and
-Tree Strong both work**, so does Tree Hybrid, and so do normal non-tree supports. Choose the
-style explicitly instead of leaving it on Default.
-
-**Windows remains the only tested platform.** Unchanged from v1.2.1.
 
 ## v1.2.1 — 04/12/2026
 

@@ -55,6 +55,11 @@ Added by this fork:
 - **Blended colours** — paint a region with a colour your printer hasn't physically got, made by
   alternating layers between two of the filaments it has. Four filaments become ten colours, each
   with a range of shades. See below.
+- **Finer layers where you paint them** — a toolbar tool that paints a region to print at a
+  fraction of the layer height. No colour change and no second filament, so it works with a
+  single filament loaded, which is where it is most useful: a single-colour print has no other
+  way to smooth the top of a dome or a face. Blends can ask for the same thing per blend. See
+  below.
 - Multi-manufacturer support (Bambu, Elegoo, and every other vendor's profiles) is expected to keep working unchanged — every Anycubic-specific addition is gated in code to only affect Anycubic printers — but is not yet tested against real hardware beyond the Kobra 3 Max, since that's the only printer this project has to test with.
 
 # Blended colours
@@ -164,6 +169,18 @@ otherwise single-colour part; the fuller the plate, the closer the cost runs to 
   **Halving the layer height halves every one of those numbers.** At 0.1 mm a surface that
   separates at 60° holds to about 75°. Curved or organic work wants finer layers; a flat-sided
   part is fine at 0.2 mm.
+
+- **Finer layers is the whole Z band, not the painted area.** A printed layer has one height
+  for everything in it, so every part of the object at those heights prints at the finer height
+  too. No layer-based slicer can do otherwise. It is worth it where the painted region is most
+  of the cross section — a vase, a shade, a sign, a dome — and poor value on a small detail of a
+  large part.
+
+- **Finer layers changes two settings for you.** Supports stop using their own layer height as
+  soon as a band is written, because otherwise the height changes at every support layer and the
+  nozzle has to be parked and re-primed every two layers. And a 0.5 second retract-and-pause is
+  inserted at each band edge so the nozzle restarts at zero pressure, skipped automatically
+  wherever a tool change already does the job.
 
 - **"Finer layers on blends" needs a support style that is not organic.** Variable layer height
   and organic tree supports cannot be used together, and the slicer refuses the plate with
