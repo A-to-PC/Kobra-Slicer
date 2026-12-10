@@ -265,7 +265,9 @@ Download and run the installer from the [releases page](https://github.com/A-to-
   - [vcredist2019_x64](https://aka.ms/vs/17/release/vc_redist.x64.exe) — this may already be installed if you've had Visual Studio on this machine before. Check `%VCINSTALLDIR%Redist\MSVC\v142` if unsure.
     </details>
 
-Mac and Linux builds aren't currently produced for this fork — Windows is the only platform this project builds and tests against.
+Linux builds are produced by CI and published with each release, as x86_64 and aarch64 AppImages. macOS is built the same way when GitHub has a runner free, and added to the release when it lands, so it sometimes arrives a day late.
+
+**Windows is the only platform this project tests against.** The Linux and macOS builds compile and nothing more is known about them — nobody here owns a Mac, and Linux has not been smoke-tested. They are published because an untested build someone can try beats no build at all. If you run either, please say so in an [issue](https://github.com/A-to-PC/Kobra-Slicer/issues) or a [discussion](https://github.com/A-to-PC/Kobra-Slicer/discussions), working or not.
 
 ## Example printer/filament/process settings
 
