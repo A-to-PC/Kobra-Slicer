@@ -6,7 +6,12 @@
 ///|/
 #include "MixedFilament.hpp"
 
+#include "Model.hpp"
+#include "TriangleSelector.hpp"
+#include "PrintConfig.hpp"
+
 #include <algorithm>
+#include <map>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -290,6 +295,115 @@ std::vector<std::pair<double, double>> mixed_cluster_spans(
             out.push_back(sp);
     }
     return out;
+}
+
+
+// ---------------------------------------------------------------------------
+// Rebuild every half-height Z band on one object, from both painted channels.
+// ---------------------------------------------------------------------------
+int mixed_rebuild_layer_bands(ModelObject                   &mo,
+                              const std::vector<MixedBlend> &blends,
+                              const LayerBandParams         &params)
+{
+    const double lh    = params.layer_height > 0.0 ? params.layer_height : 0.2;
+    const double first = params.first_layer_height > 0.0 ? params.first_layer_height : lh;
+
+    // The heights this system can produce. Only these are cleared, so a
+    // height range the user added by hand at some other value survives.
+    auto ours = [lh](double h) {
+        for (int d : {2, 3, 4})
+            if (std::abs(h - lh / double(d)) < 1e-6) return true;
+        return false;
+    };
+    for (auto it = mo.layer_config_ranges.begin(); it != mo.layer_config_ranges.end(); ) {
+        if (it->second.has("layer_height") && ours(it->second.opt_float("layer_height")))
+            it = mo.layer_config_ranges.erase(it);
+        else
+            ++it;
+    }
+    // The slicer reads the CACHED profile and only regenerates it from the
+    // ranges when that cache is empty, so it has to go or none of this is
+    // ever seen.
+    mo.layer_height_profile.clear();
+
+    // Selectors are built per model part, modifiers skipped, so the volume
+    // list has to be filtered the same way to keep the transforms aligned.
+    std::vector<const ModelVolume *> parts;
+    for (const ModelVolume *mv : mo.volumes)
+        if (mv->is_model_part())
+            parts.push_back(mv);
+
+    // Gather spans per divisor: the two channels may ask for different
+    // fractions, so they cannot share one list.
+    std::map<int, std::vector<std::pair<double, double>>> by_div;
+
+    auto add_spans = [&](const TriangleSelector::TriangleSplittingData &data,
+                         const ModelVolume *mv, EnforcerBlockerType state, int divisor) {
+        // TriangleSplittingData has no empty(); nothing painted means no
+        // triangles were recorded as split.
+        if (data.triangles_to_split.empty())
+            return;
+        TriangleSelector sel(mv->mesh());
+        sel.deserialize(data, false);
+        const indexed_triangle_set its = sel.get_facets(state);
+        if (its.indices.empty())
+            return;
+        const Transform3d trafo = mv->get_matrix();
+        std::vector<double> zc(its.vertices.size());
+        for (size_t vi = 0; vi < its.vertices.size(); ++vi)
+            zc[vi] = (trafo * its.vertices[vi].cast<double>()).z();
+        auto &out = by_div[divisor];
+        for (const auto &tri : its.indices) {
+            const double a = zc[tri[0]], b = zc[tri[1]], c = zc[tri[2]];
+            out.emplace_back(std::min({a, b, c}), std::max({a, b, c}));
+        }
+    };
+
+    for (const ModelVolume *mv : parts) {
+        // 1) blends that asked for finer layers
+        for (size_t bi = 0; bi < blends.size(); ++bi)
+            if (blends[bi].finer_layers)
+                add_spans(mv->mmu_segmentation_facets.get_data(), mv,
+                          (EnforcerBlockerType)(params.num_physical + bi + 1),
+                          params.blend_divisor);
+        // 2) the layer height channel: a plain painted / not painted mask
+        add_spans(mv->layer_height_facets.get_data(), mv,
+                  EnforcerBlockerType::ENFORCER, params.paint_divisor);
+    }
+
+    // layer_config_ranges is keyed from the object's first layer, and
+    // ensure_on_bed() levels an object by moving its instance rather than its
+    // geometry, so object space keeps whatever min z the mesh was exported at.
+    const double base = mo.raw_mesh_bounding_box().min.z();
+    // The real boundaries are 0, first, first + lh, first + 2*lh ... not
+    // multiples of lh. Snapping to multiples lands mid layer and the slicer
+    // fits a partial layer to make up the difference.
+    auto snap = [lh, first](double z) {
+        if (z <= first * 0.5) return 0.0;
+        return first + std::max(0.0, std::round((z - first) / lh)) * lh;
+    };
+
+    int added = 0;
+    for (auto &kv : by_div) {
+        const int    divisor = kv.first;
+        const double height  = lh / double(divisor);
+        // Two layers of tolerance closes the gaps brush strokes and smart
+        // fill leave inside one painted area, and is nowhere near enough to
+        // bridge the gap between two separate regions.
+        for (const auto &band : mixed_cluster_spans(kv.second, 2.0 * lh)) {
+            const double z0 = snap(band.first  - base);
+            const double z1 = snap(band.second - base);
+            if (z1 - z0 < lh)
+                continue;
+            ModelConfig &cfg = mo.layer_config_ranges[{z0, z1}];
+            cfg.set_key_value("layer_height", new ConfigOptionFloat(height));
+            // 0 means do not change filament, and the object list refuses to
+            // show a range that has no extruder key at all.
+            cfg.set_key_value("extruder", new ConfigOptionInt(0));
+            ++added;
+        }
+    }
+    return added;
 }
 
 std::string mixed_blend_to_string(const MixedBlend &b)

@@ -3216,6 +3216,50 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(10000));
 
+    // A layer height change is a step in volumetric flow, and the nozzle is
+    // still pressurised for the height being left behind. The first extrusion
+    // at the new height comes out wrong until the pressure settles, and on a
+    // blend that lands exactly where the eye is looking.
+    //
+    // Retracting and pausing at the boundary drops the pressure to zero so the
+    // new height starts from a known state. Written as plain moves rather than
+    // a tool change, so it behaves the same on a single-nozzle machine as on a
+    // multi-head one and depends on no firmware behaviour.
+    //
+    // Off by default, because with adaptive layer height every layer differs
+    // slightly and a pause on each one would be far worse than the problem.
+    // The threshold below is what keeps it to real steps.
+    def = this->add("layer_height_change_dwell", coFloat);
+    def->label = L("Pause on layer height change");
+    def->category = L("Quality");
+    def->tooltip = L("Retract and pause for this long when the layer height changes, so the "
+                     "nozzle restarts at zero pressure instead of the pressure it held for the "
+                     "previous height. Without it the first extrusion after the change is over "
+                     "or under extruded until flow settles. Set 0 to disable. "
+                     "Skipped automatically where a tool change already happens at that layer, "
+                     "since parking and re-priming resets the pressure anyway. Blends land their "
+                     "band edges on a colour change for exactly that reason, so this is really "
+                     "for finer layers painted on a single colour. "
+                     "Only applies when the height changes by more than the threshold below, so "
+                     "adaptive layer height does not pause on every layer.");
+    def->sidetext = L("s");
+    def->min = 0;
+    def->max = 10;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0));
+
+    def = this->add("layer_height_change_threshold", coFloat);
+    def->label = L("Layer height change threshold");
+    def->category = L("Quality");
+    def->tooltip = L("How much the layer height must change before the pause above applies, as "
+                     "a fraction of the layer height. 0.25 means a quarter. Halving the layer "
+                     "height is a change of 0.5 and always counts; the small step-to-step "
+                     "changes adaptive layer height makes do not.");
+    def->min = 0;
+    def->max = 1;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.25));
+
     def = this->add("top_surface_acceleration", coFloat);
     def->label = L("Top surface");
     def->category = L("Speed");

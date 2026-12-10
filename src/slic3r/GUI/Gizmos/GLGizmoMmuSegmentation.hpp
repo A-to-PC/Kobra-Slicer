@@ -122,7 +122,12 @@ protected:
 
     static const constexpr float      CursorRadiusMin = 0.1f; // cannot be zero
 
-private:
+// Widened from private so GLGizmoLayerHeight can inherit the whole painting
+// machinery -- selectors, cursor, smart fill, undo -- and replace only the
+// panel. It paints the same facets with the same states; the difference is
+// that its state is a blend of a filament with itself, which changes the
+// layer height without changing the colour.
+protected:
     bool on_init() override;
 
     // BBS. remove const.

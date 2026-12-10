@@ -4831,6 +4831,44 @@ LayerResult GCode::process_layer(
     m_max_layer_z  = std::max(m_max_layer_z, m_last_layer_z);
     m_last_height = height;
 
+    // PAUSE WHEN THE LAYER HEIGHT STEPS.
+    //
+    // Volumetric flow is width x height x speed, so halving the height halves
+    // the material per millimetre of path. The nozzle arrives at that boundary
+    // still pressurised for the height it was printing, and the first
+    // extrusion at the new height is wrong until the pressure settles. On a
+    // blend that lands exactly where the eye is looking.
+    //
+    // Retract and sit still, and the pressure falls to zero so the new height
+    // starts from a known state. Deliberately written as plain moves rather
+    // than as a tool change to the same head: a tool change would depend on
+    // firmware parking on a redundant T command, and would do nothing at all
+    // on a single-nozzle machine. This behaves the same everywhere.
+    //
+    // Guarded by a threshold so adaptive layer height, which changes the
+    // height a little on every layer, does not pause on every layer.
+    //
+    // NOT NEEDED WHEN THE TOOL CHANGES ANYWAY. A tool change parks the head
+    // and re-primes it, which resets the pressure for nothing extra -- which
+    // is why blends do not need this at all: their band edges are snapped to
+    // a layer where the colour changes. It is the paint-driven case with no
+    // colour change behind it that has nothing to ride on.
+    if (!first_layer && m_config.layer_height_change_dwell.value > 0.0 && prev_height > 0.0f) {
+        const bool tool_change_coming =
+            !layer_tools.extruders.empty() && m_writer.filament() != nullptr &&
+            layer_tools.extruders.front() != m_writer.filament()->id();
+        const double change = std::abs(double(height) - double(prev_height));
+        if (!tool_change_coming &&
+            change > double(prev_height) * m_config.layer_height_change_threshold.value) {
+            const int ms = int(m_config.layer_height_change_dwell.value * 1000.0 + 0.5);
+            gcode += m_writer.retract();
+            char dw[96];
+            sprintf(dw, "G4 P%d ; layer height %.3g -> %.3g, let pressure fall\n",
+                    ms, double(prev_height), double(height));
+            gcode += dw;
+        }
+    }
+
     // Set new layer - this will change Z and force a retraction if retract_when_changing_layer is enabled.
     if (! m_config.before_layer_change_gcode.value.empty()) {
         DynamicConfig config;

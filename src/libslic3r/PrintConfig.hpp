@@ -1043,6 +1043,10 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,              outer_wall_acceleration))
     ((ConfigOptionFloat,              inner_wall_acceleration))
     ((ConfigOptionFloat,              top_surface_acceleration))
+    // Retract and pause when the layer height steps, so the nozzle restarts
+    // at zero pressure rather than the pressure it held for the old height.
+    ((ConfigOptionFloat,              layer_height_change_dwell))
+    ((ConfigOptionFloat,              layer_height_change_threshold))
     ((ConfigOptionFloat,              initial_layer_acceleration))
     ((ConfigOptionFloatOrPercent,     bridge_acceleration))
     ((ConfigOptionFloat,              travel_acceleration))

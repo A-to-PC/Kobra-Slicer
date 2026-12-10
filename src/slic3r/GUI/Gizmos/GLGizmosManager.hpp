@@ -82,6 +82,7 @@ public:
         MeshBoolean,
         FdmSupports,
         Seam,
+        LayerHeight,
         FuzzySkin,
         MmSegmentation,
         Emboss,

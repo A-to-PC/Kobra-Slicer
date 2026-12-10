@@ -13,6 +13,8 @@
 #include <vector>
 #include <cstddef>
 
+namespace Slic3r { class ModelObject; }
+
 namespace Slic3r {
 
 // ---------------------------------------------------------------------------
@@ -246,6 +248,33 @@ std::string mixed_blend_colour(const MixedBlend             &b,
 // directly instead of by printing something and looking at it.
 std::vector<std::pair<double, double>> mixed_cluster_spans(
         std::vector<std::pair<double, double>> spans, double gap);
+
+// ---- building the half-height Z bands --------------------------------
+// One place that writes layer_config_ranges, reading BOTH sources:
+//   - blends whose finer_layers flag is set, painted in the colour tool
+//   - the layer height channel, painted with the Finer layers tool
+//
+// It has to be one function. Each tool wiping its own ranges and rewriting
+// them would delete the other's on every change, because the ranges carry no
+// record of which tool made them. Rebuilding everything from both channels
+// each time makes that impossible.
+//
+// Declared here rather than in the GUI because it is pure model work and can
+// be tested without opening a window.
+struct LayerBandParams {
+    double layer_height       = 0.2;
+    double first_layer_height = 0.25;  // the grid starts here, not at zero
+    size_t num_physical       = 4;
+    int    blend_divisor      = 2;     // blends print at layer_height / this
+    int    paint_divisor      = 2;     // painted areas likewise
+};
+
+// Returns how many ranges were written. `mo` is modified in place and its
+// cached layer height profile is cleared, or the slicer keeps using the
+// profile it already had and never reads the new ranges.
+int mixed_rebuild_layer_bands(ModelObject                   &mo,
+                              const std::vector<MixedBlend> &blends,
+                              const LayerBandParams         &params);
 
 std::string mixed_blend_to_string(const MixedBlend &b);
 bool        mixed_blend_from_string(const std::string &row, MixedBlend &out);

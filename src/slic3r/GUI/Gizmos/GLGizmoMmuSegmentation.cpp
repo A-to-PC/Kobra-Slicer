@@ -58,7 +58,14 @@ bool GLGizmoMmuSegmentation::on_is_selectable() const
 bool GLGizmoMmuSegmentation::on_is_activable() const
 {
     const Selection& selection = m_parent.get_selection();
-    return !selection.is_empty() && (selection.is_single_full_instance() || selection.is_any_volume()) && wxGetApp().filaments_cnt() > 1;
+    // Upstream requires more than one filament, because painting colours onto
+    // a single-colour print means nothing. The finer layers brush changes
+    // that: it paints a region to print at half the layer height in the one
+    // colour the machine already has, which is exactly what a single-filament
+    // printer wants for the top of a sphere or a face. Hiding the tool there
+    // would make the feature unreachable by the people it is most for, and
+    // the brush cannot be pressed from a panel that will not open.
+    return !selection.is_empty() && (selection.is_single_full_instance() || selection.is_any_volume()) && wxGetApp().filaments_cnt() >= 1;
 }
 
 static std::vector<int> get_extruder_id_for_volumes(const ModelObject &model_object)
@@ -899,6 +906,49 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     }
             const bool room = m_extruders_colors.size() < GLGizmoMmuSegmentation::EXTRUDERS_LIMIT;
             const bool can  = picked && !same && !dupe && room;
+
+            // ---- A COLOUR THAT IS NOT A COLOUR --------------------------
+            // Finer layers on a region that is not blended at all: the top of
+            // a sphere, a face, any surface where the layer lines show and
+            // the colour is already right.
+            //
+            // It needs no new paint channel. A blend of a filament WITH
+            // ITSELF is a paintable swatch above the physical count whose
+            // every layer resolves to the same real tool -- so it changes
+            // nothing about colour, costs no tool change, and the Z bands
+            // come out of exactly the same path as any other blend.
+            //
+            // Worth knowing: the painted region still becomes its own region
+            // for segmentation. Both sides print on the same tool so there is
+            // no change and no purge, but the perimeter is split there.
+            {
+                const int sel = (m_selected_extruder_idx >= 0 &&
+                                 m_selected_extruder_idx < (int)(m_extruders_colors.size() - m_blend_count))
+                              ? m_selected_extruder_idx + 1 : 1;
+                const bool room2 = m_extruders_colors.size() < GLGizmoMmuSegmentation::EXTRUDERS_LIMIT;
+                if (m_imgui->button(_L("Finer layers brush"), 0.f, !room2) && room2) {
+                    if (PresetBundle *pb = wxGetApp().preset_bundle) {
+                        Slic3r::MixedBlend nb;
+                        nb.components = { Slic3r::MixedComponent{(unsigned int)sel, 1},
+                                          Slic3r::MixedComponent{(unsigned int)sel, 1} };
+                        nb.name         = _u8L("fine ") + std::to_string(sel);
+                        nb.finer_layers = true;
+                        ConfigOptionStrings *o = pb->project_config
+                            .option<ConfigOptionStrings>("mixed_filament_defs", true);
+                        o->values.push_back(Slic3r::mixed_blend_to_string(nb));
+                        this->init_extruders_data();
+                        m_selected_extruder_idx = int(m_extruders_colors.size()) - 1;
+                        this->rebuild_finer_layer_ranges();
+                    }
+                }
+                if (ImGui::IsItemHovered())
+                    m_imgui->tooltip(_L("Adds a swatch in the currently selected filament's own "
+                                        "colour that prints finer layers wherever you paint it. "
+                                        "No colour change, no tool change, no second filament: "
+                                        "the same colour at half the layer height, for the top "
+                                        "of a sphere or anywhere the layer lines show. Paint "
+                                        "with it like any other swatch."), max_tooltip_width);
+            }
 
             ImGui::SameLine();
             if (m_imgui->button(_L("Mix"), 0.f, !can) && can) {
