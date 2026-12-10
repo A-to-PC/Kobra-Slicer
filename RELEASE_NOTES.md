@@ -108,6 +108,27 @@ layer height does not pause on every layer.
   change by itself. Measured 1-for-1 on four plates of the same model: 16 hr 22 m with the
   tower, 14 hr 44 m without. Tick it back on in Process if you want it.
 
+### What is planned next
+
+These were on the list before Orca 2.5 landed, and the order has not changed. No dates, and
+anything here may be dropped if it turns out not to work.
+
+| | |
+|---|---|
+| Infill density painter | Paint a region to print at a different infill density, the same way layer height is painted now. |
+| Fixed layer start and end at the tool change position | Every layer begins and ends where the head docks, so there is no travel to the dock at a tool change. On a print with hundreds of changes that adds up. |
+| Colour-aware seam hiding | Put the seam where the colour already changes, so the start mark lands on a boundary instead of in the middle of a face. |
+| Region reordering within a layer | Print regions that use the same head together, so there are fewer tool changes per layer. |
+| Per-head calibration from a printed chart | Each hotend flows slightly differently. Read a printed chart and write the per-head corrections into the profile instead of dialling them in by hand. |
+| Photo wrap | Map an image onto a model and generate the paint regions from it, quantised to the colours and blends actually available. |
+| Mangrove tree supports | Fewer, thinner branches and a root system that anchors the trunk, rather than six thick pillars touching the model. |
+| Layer time ceiling for ASA and ABS | Large flat layers that take too long cool below the bonding temperature before the nozzle returns. A maximum layer time would speed those layers up automatically. |
+
+**Base version.** This release is built on Orca 2.4.2. The plan is to finish the features above
+on that base and then merge to the 2.5.x line as a release of its own, with no new features in
+it, so that any breakage is obviously the merge rather than a feature. Features first, base
+change second, because debugging both at once is how you lose a week.
+
 ### Known limitations
 
 - **Finer layers will not slice with organic supports.** Variable layer height and organic tree
