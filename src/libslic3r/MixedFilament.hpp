@@ -94,9 +94,21 @@ struct MixedBlend
     enum class Lighting { Reflected = 0, AcrossLayers = 1, ThroughLayers = 2 };
     Lighting lighting = Lighting::Reflected;
 
+    // PER BLEND, because one model usually wants both. A deliberately striped
+    // shirt is the point of the stripes and should stay at the full layer
+    // height; a hat that has to read as one colour wants the finest bands it
+    // can get. One switch for the whole object cannot serve both, so the
+    // choice belongs to the blend rather than to the tool.
+    //
+    // It halves the layer height over the Z BAND this blend occupies, across
+    // the whole object -- not over the painted area. A printed layer has one
+    // height for everything in it, so anything else is impossible, and the
+    // name of the control says Z band for that reason.
+    bool finer_layers = false;
+
     bool operator==(const MixedBlend &o) const
         { return components == o.components && pattern == o.pattern
-              && lighting == o.lighting; }
+              && lighting == o.lighting && finer_layers == o.finer_layers; }
 };
 
 // Even distribution, not blocking. For 1:2, blocking gives A B B and this
@@ -177,6 +189,7 @@ public:
     //     "1,3;1,2;;dark"           one layer of 1 to two of 3
     //     "1,2;1,1;1112;quarter"    an explicit cadence instead of weights
     //     "1,2;1,1;;shade;2"        the same, viewed through the layers
+    //     "1,2;1,1;;hat;0;1"        finer layers over this blend's Z band
     //
     // The lighting mode is a fifth field, added after v1.2.0: 0 reflected,
     // 1 lit across the layers, 2 lit through them. Optional in both
@@ -216,6 +229,23 @@ enum class BlendOptics { Opaque, Translucent };
 std::string mixed_blend_colour(const MixedBlend             &b,
                                const std::vector<std::string> &filament_hex,
                                BlendOptics                   optics = BlendOptics::Opaque);
+
+// ---- turning painted triangles into Z bands ---------------------------
+// Collapse a pile of per-triangle Z spans into the bands they belong to.
+//
+// Merging on literal overlap is not enough. Paint is rarely a solid sheet of
+// triangles -- smart fill and brush strokes leave gaps -- so strict merging
+// returns a comb of fragments, and a comb of alternating layer heights is
+// visibly worse on the printed part than doing nothing at all.
+//
+// So spans within `gap` of one another join. One boot becomes one band
+// whatever its triangles look like, while the leg between two boots is tens
+// of millimetres of nothing and survives as a real gap.
+//
+// Pure arithmetic on purpose: no mesh, no GUI, no slicer, so it can be tested
+// directly instead of by printing something and looking at it.
+std::vector<std::pair<double, double>> mixed_cluster_spans(
+        std::vector<std::pair<double, double>> spans, double gap);
 
 std::string mixed_blend_to_string(const MixedBlend &b);
 bool        mixed_blend_from_string(const std::string &row, MixedBlend &out);

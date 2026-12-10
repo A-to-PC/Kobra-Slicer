@@ -271,6 +271,27 @@ std::string mixed_blend_colour(const MixedBlend               &b,
     return std::string(out);
 }
 
+std::vector<std::pair<double, double>> mixed_cluster_spans(
+        std::vector<std::pair<double, double>> spans, double gap)
+{
+    std::vector<std::pair<double, double>> out;
+    if (spans.empty())
+        return out;
+    if (gap < 0.0)
+        gap = 0.0;
+    std::sort(spans.begin(), spans.end());
+    for (const auto &sp : spans) {
+        // Join when this span starts before the current band ends, or within
+        // `gap` of it. Note the band's end only ever grows, so a long span
+        // followed by a short one nested inside it cannot shorten the band.
+        if (!out.empty() && sp.first <= out.back().second + gap)
+            out.back().second = std::max(out.back().second, sp.second);
+        else
+            out.push_back(sp);
+    }
+    return out;
+}
+
 std::string mixed_blend_to_string(const MixedBlend &b)
 {
     std::string ids, wts;
@@ -283,6 +304,12 @@ std::string mixed_blend_to_string(const MixedBlend &b)
     // exactly as it did in v1.2.0, so upgrading does not rewrite every row in
     // an existing project and a saved file's diff shows only real changes.
     const int lit = (int)b.lighting;
+    // The sixth field needs the fifth present to be positionally findable, so
+    // when finer layers are on and the lighting is default, "0" is written
+    // rather than skipped. Still nothing extra for the common case.
+    if (b.finer_layers)
+        return ids + ";" + wts + ";" + b.pattern + ";" + b.name
+             + ";" + std::to_string(lit) + ";1";
     return ids + ";" + wts + ";" + b.pattern + ";" + b.name
          + (lit != 0 ? ";" + std::to_string(lit) : "");
 }
@@ -323,6 +350,11 @@ bool mixed_blend_from_string(const std::string &row, MixedBlend &out)
         if (lit == "2" || lit == "1") b.lighting = MixedBlend::Lighting::ThroughLayers;
         else                          b.lighting = MixedBlend::Lighting::Reflected;
     }
+    // Sixth field, optional in both directions like the fifth: a file without
+    // it loads with finer layers off, and a build predating it ignores the
+    // extra field rather than rejecting the whole row.
+    if (f.size() > 5)
+        b.finer_layers = (trim(f[5]) == "1");
     if (b.name.empty()) {
         for (size_t i = 0; i < b.components.size(); ++i) {
             if (i) b.name += "/";

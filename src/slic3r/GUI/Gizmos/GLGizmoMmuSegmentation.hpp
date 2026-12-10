@@ -163,6 +163,16 @@ private:
     int    m_finer_note { 0 };                    // height ranges added last time
     double m_finer_mm   { 0.0 };                  // mm of Z halved
     std::string m_finer_why;                      // why nothing happened, if nothing did
+    std::vector<std::string> m_finer_bands;       // the actual z0-z1 of each band, for reading off
+
+    // Wipes every half-height range this tool owns and rebuilds them from
+    // whichever blends currently have finer_layers set. Rebuild rather than
+    // add/remove, so the ranges can never drift out of step with the flags.
+    void rebuild_finer_layer_ranges();
+
+    // Invalidate the slicing step after the ranges move, or the slicer keeps
+    // the layers it already has and the change never reaches the G-code.
+    void notify_layer_ranges_changed(const ModelObject *mo);
 
     // BBS
     void update_triangle_selectors_colors();

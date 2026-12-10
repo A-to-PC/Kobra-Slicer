@@ -368,3 +368,183 @@ TEST_CASE("A v1.2.1 file's backlit flag still reads as through-layers", "[MixedF
     REQUIRE(mixed_blend_from_string("2,4;1,1;;2/4 lit;1", b));
     CHECK(b.lighting == MixedBlend::Lighting::ThroughLayers);
 }
+
+TEST_CASE("Finer layers is per blend and survives a save and reload", "[MixedFilament]")
+{
+    // The whole point of the flag living on the blend: one model can carry a
+    // deliberately striped shirt at the full layer height and a hat that has
+    // to read as one colour at half, at the same time.
+    MixedBlend shirt, hat;
+    shirt.components = hat.components = {MixedComponent{1, 1}, MixedComponent{2, 1}};
+    shirt.name = "shirt";
+    hat.name   = "hat";
+    hat.finer_layers = true;
+
+    MixedBlend rs, rh;
+    REQUIRE(mixed_blend_from_string(mixed_blend_to_string(shirt), rs));
+    REQUIRE(mixed_blend_from_string(mixed_blend_to_string(hat),   rh));
+    CHECK_FALSE(rs.finer_layers);
+    CHECK(rh.finer_layers);
+}
+
+TEST_CASE("A project written before finer layers existed loads with it off", "[MixedFilament]")
+{
+    // Five fields is a v1.2.1/v1.2.2 row. The sixth is optional in both
+    // directions, so an older project must not come back asking to halve
+    // layers nobody asked to halve.
+    MixedBlend b;
+    REQUIRE(mixed_blend_from_string("1,2;1,1;;grey;2", b));
+    CHECK(b.lighting == MixedBlend::Lighting::ThroughLayers);
+    CHECK_FALSE(b.finer_layers);
+}
+
+TEST_CASE("Finer layers writes the lighting field so the sixth stays findable",
+          "[MixedFilament]")
+{
+    // The fields are positional. A blend that is reflected AND wants finer
+    // layers still has to write the lighting "0", or the flag would land in
+    // the fifth slot and read back as a lighting mode.
+    MixedBlend b;
+    b.components   = {MixedComponent{1, 1}, MixedComponent{2, 1}};
+    b.name         = "hat";
+    b.finer_layers = true;
+    REQUIRE(b.lighting == MixedBlend::Lighting::Reflected);
+
+    MixedBlend r;
+    REQUIRE(mixed_blend_from_string(mixed_blend_to_string(b), r));
+    CHECK(r.lighting == MixedBlend::Lighting::Reflected);
+    CHECK(r.finer_layers);
+}
+
+TEST_CASE("Two blends differing only in finer layers are not equal", "[MixedFilament]")
+{
+    MixedBlend a, b;
+    a.components = b.components = {MixedComponent{1, 1}, MixedComponent{3, 2}};
+    b.finer_layers = true;
+    CHECK_FALSE(a == b);
+}
+
+// ---------------------------------------------------------------------------
+// What a narrow height range actually turns into.
+//
+// Written because a 4 mm painted patch produced 491 layers at 0.1 across a
+// 95 mm model while the panel correctly reported a band under 10 mm. The
+// range going in was small and the profile coming out was not, so the two
+// library functions between them are tested here directly: no GUI, no
+// slicer, no print.
+// ---------------------------------------------------------------------------
+#include "libslic3r/Slicing.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/PrintConfig.hpp"
+
+TEST_CASE("A narrow height range only makes that part of the object finer",
+          "[MixedFilament][Slicing]")
+{
+    SlicingParameters sp;
+    sp.valid                     = true;
+    sp.layer_height              = 0.2;
+    sp.min_layer_height          = 0.08;
+    sp.max_layer_height          = 0.32;
+    sp.first_print_layer_height  = 0.25;
+    sp.first_object_layer_height = 0.25;
+    sp.object_print_z_min        = 0.0;
+    sp.object_print_z_max        = 95.45;
+    sp.object_print_z_uncompensated_max = 95.45;
+
+    // One 4 mm band near the bottom, exactly what one painted shoe gives.
+    t_layer_config_ranges ranges;
+    ranges[{4.25, 8.25}].set_key_value("layer_height", new ConfigOptionFloat(0.1));
+
+    const std::vector<coordf_t> profile = layer_height_profile_from_ranges(sp, ranges);
+    REQUIRE(!profile.empty());
+    REQUIRE(profile.size() % 2 == 0);
+
+    const std::vector<coordf_t> zs = generate_object_layers(sp, profile, false);
+    REQUIRE(zs.size() >= 2);
+
+    // Count what height each layer really came out at.
+    std::string prof;
+    for (size_t i = 0; i + 1 < profile.size(); i += 2)
+        prof += "(" + std::to_string(profile[i]).substr(0,6) + "," +
+                      std::to_string(profile[i+1]).substr(0,5) + ") ";
+    WARN("profile: " << prof);
+
+    // generate_object_layers returns (bottom, top) for each layer.
+    int fine = 0, coarse = 0, other = 0;
+    for (size_t i = 0; i + 1 < zs.size(); i += 2) {
+        const double h = zs[i + 1] - zs[i];
+        if      (std::abs(h - 0.1) < 0.005) ++fine;
+        else if (std::abs(h - 0.2) < 0.005) ++coarse;
+        else                                ++other;
+    }
+    INFO("fine " << fine << "  coarse " << coarse << "  other " << other
+         << "  total layers " << zs.size() / 2);
+
+    // A 4 mm band at 0.1 is 40 layers. The remaining 91 mm at 0.2 is about
+    // 455. Anything close to 950 means the whole object went fine.
+    CHECK(fine  <= 80);
+    CHECK(coarse >= 300);
+}
+
+// ---------------------------------------------------------------------------
+// Splitting two painted regions into two bands.
+//
+// The case that matters: a seated figure with one boot on the floor and the
+// other up in the air. One span per colour covers the leg between them; one
+// span per triangle fragments each boot into a comb. Clustering with a gap
+// tolerance has to do both jobs at once.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Two painted regions far apart stay two bands", "[MixedFilament]")
+{
+    std::vector<std::pair<double, double>> spans;
+    // Boot on the floor: 200 overlapping triangle spans across 0 - 12 mm.
+    for (int i = 0; i < 200; ++i)
+        spans.emplace_back(i * 0.06, i * 0.06 + 0.4);
+    // Raised boot: another 200 across 38 - 50 mm.
+    for (int i = 0; i < 200; ++i)
+        spans.emplace_back(38.0 + i * 0.06, 38.0 + i * 0.06 + 0.4);
+
+    const auto bands = mixed_cluster_spans(spans, 0.4);
+    REQUIRE(bands.size() == 2);
+    CHECK(bands[0].first  == Catch::Approx(0.0));
+    CHECK(bands[0].second == Catch::Approx(12.34).margin(0.5));
+    CHECK(bands[1].first  == Catch::Approx(38.0));
+    CHECK(bands[1].second == Catch::Approx(50.34).margin(0.5));
+}
+
+TEST_CASE("Sparse paint in one region still makes one band", "[MixedFilament]")
+{
+    // Smart fill and brush strokes leave holes. Fragments a third of a
+    // millimetre apart are one painted area, not forty.
+    std::vector<std::pair<double, double>> spans;
+    for (int i = 0; i < 40; ++i)
+        spans.emplace_back(5.0 + i * 0.5, 5.0 + i * 0.5 + 0.2);
+
+    CHECK(mixed_cluster_spans(spans, 0.4).size() == 1);
+    // With strict overlap only, the same input is a comb -- the bug that
+    // painted the whole model in alternating layer heights.
+    CHECK(mixed_cluster_spans(spans, 0.0).size() == 40);
+}
+
+TEST_CASE("Clustering never loses or shrinks coverage", "[MixedFilament]")
+{
+    std::vector<std::pair<double, double>> spans = {
+        {10.0, 20.0}, {12.0, 14.0}, {19.5, 25.0}, {4.0, 4.5}, {60.0, 61.0}};
+    const auto bands = mixed_cluster_spans(spans, 0.5);
+    // A span nested inside a longer one must not shorten the band.
+    for (const auto &sp : spans) {
+        bool covered = false;
+        for (const auto &b : bands)
+            if (sp.first >= b.first - 1e-9 && sp.second <= b.second + 1e-9) covered = true;
+        INFO("span " << sp.first << "-" << sp.second << " not covered");
+        CHECK(covered);
+    }
+    // 4.0-4.5 is 5.5 mm from the next, so it stays separate; 60-61 likewise.
+    CHECK(bands.size() == 3);
+}
+
+TEST_CASE("Clustering an empty list gives nothing, not a crash", "[MixedFilament]")
+{
+    CHECK(mixed_cluster_spans({}, 0.4).empty());
+}

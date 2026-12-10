@@ -24,6 +24,23 @@ foreach ($p in @($built, $staging, $iscc)) {
     if (-not (Test-Path $p)) { throw "Not found: $p" }
 }
 
+# RESOURCES TOO, NOT JUST BINARIES. The first version of this script synced
+# three DLLs and called it done, which let a 1.2.2 installer go out carrying
+# profiles dated 15 September -- including enable_prime_tower=1 on the C5,
+# the very thing that release was fixing. The binaries were new, the version
+# strings agreed, every check passed, and the shipped behaviour was the old
+# behaviour. Resources are where the profiles live, so they are part of the
+# build whether CMake treats them that way or not.
+#
+# /MIR so deletions propagate: a profile removed from the repo has to leave
+# the installer too, or it keeps being shipped forever.
+$resSrc = Join-Path $root 'resources'
+$resDst = Join-Path $staging 'resources'
+Write-Host "syncing resources ..."
+& robocopy $resSrc $resDst /MIR /NFL /NDL /NJH /NJS /NP /R:2 /W:1 | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "robocopy failed with $LASTEXITCODE" }
+Write-Host ("resources synced  ({0} files)" -f (Get-ChildItem $resDst -Recurse -File).Count)
+
 # Only the project's own outputs; third-party DLLs in staging are not rebuilt.
 $names = @('KobraSlicer.dll', 'kobra-slicer.exe', 'OrcaSlicer_profile_validator.exe')
 foreach ($n in $names) {
@@ -51,6 +68,18 @@ $incVer = (Select-String -Path (Join-Path $root 'version.inc') -Pattern 'KOBRA_S
 $issVer = (Select-String -Path (Join-Path $root 'KobraSlicer.iss') -Pattern 'MyAppVersion "([^"]+)"').Matches[0].Groups[1].Value
 if ($incVer -ne $issVer) { throw "version.inc says $incVer but KobraSlicer.iss says $issVer. Bump both." }
 Write-Host "version $incVer agrees in version.inc and KobraSlicer.iss"
+
+# Verify a resource actually crossed, rather than trusting robocopy's exit
+# code. Pick a file that changes: if the staged copy differs from the repo
+# copy, the sync did not do what it claimed and the installer would ship
+# stale profiles again.
+Get-ChildItem $resSrc -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($resSrc.Length + 1)
+    $dst = Join-Path $resDst $rel
+    if (-not (Test-Path $dst)) { throw "resource missing from staging: $rel" }
+    if ((Get-Item $dst).Length -ne $_.Length) { throw "resource differs in staging: $rel" }
+}
+Write-Host "every resource present in staging at the same size"
 
 & $iscc (Join-Path $root 'KobraSlicer.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }

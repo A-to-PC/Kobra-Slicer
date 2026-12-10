@@ -4818,6 +4818,14 @@ LayerResult GCode::process_layer(
     float height = first_layer ? static_cast<float>(print_z) : static_cast<float>(print_z) - m_last_layer_z;
     sprintf(buf, ";%s%g\n", GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Height).c_str(), height);
     gcode += buf;
+    // Keep the height we are leaving before the cache is overwritten. A
+    // layer height change is a step in volumetric flow, and the nozzle is
+    // still pressurised for the old one: the first extrusion at the new
+    // height comes out wrong until it settles. Custom G-code can only react
+    // to that if it can see both numbers, so both are handed to the layer
+    // change hooks below as layer_height and previous_layer_height.
+    const float prev_height = m_last_height;
+
     // update caches
     m_last_layer_z = static_cast<float>(print_z);
     m_max_layer_z  = std::max(m_max_layer_z, m_last_layer_z);
@@ -4829,6 +4837,8 @@ LayerResult GCode::process_layer(
         config.set_key_value("layer_num",   new ConfigOptionInt(m_layer_index + 1));
         config.set_key_value("layer_z",     new ConfigOptionFloat(print_z));
         config.set_key_value("max_layer_z", new ConfigOptionFloat(m_max_layer_z));
+        config.set_key_value("layer_height",          new ConfigOptionFloat(height));
+        config.set_key_value("previous_layer_height", new ConfigOptionFloat(prev_height));
         gcode += this->placeholder_parser_process("before_layer_change_gcode",
             print.config().before_layer_change_gcode.value, m_writer.filament()->id(), &config)
             + "\n";
@@ -4872,6 +4882,8 @@ LayerResult GCode::process_layer(
         config.set_key_value("most_used_physical_extruder_id", new ConfigOptionInt(m_config.physical_extruder_map.get_at(most_used_extruder)));
         config.set_key_value("layer_num", new ConfigOptionInt(m_layer_index));
         config.set_key_value("layer_z",   new ConfigOptionFloat(print_z));
+        config.set_key_value("layer_height",          new ConfigOptionFloat(height));
+        config.set_key_value("previous_layer_height", new ConfigOptionFloat(prev_height));
         gcode += this->placeholder_parser_process("layer_change_gcode",
             print.config().layer_change_gcode.value, m_writer.filament()->id(), &config)
             + "\n";

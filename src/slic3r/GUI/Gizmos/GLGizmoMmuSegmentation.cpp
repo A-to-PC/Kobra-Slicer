@@ -85,6 +85,186 @@ static std::vector<int> get_extruder_id_for_volumes(const ModelObject &model_obj
 // already written to handle up to EXTRUDERS_LIMIT (16) of them -- four real
 // tools leaves twelve blend slots, and six is all a four-colour machine can
 // make in pairs.
+// ---------------------------------------------------------------------------
+// Rebuild the half-height Z bands from the blends that ask for them.
+//
+// REBUILD, never patch. Flags live on the blends and ranges live on the
+// object, and the two drift apart the moment anything is added, removed or
+// renumbered. Wiping and regenerating makes that impossible: whatever the
+// flags say now is what the object carries when this returns.
+//
+// It halves the Z BAND, not the painted area. A printed layer has one height
+// for everything in it, so there is no way to run 0.1 on a shoe and 0.2 on
+// the trouser beside it at the same height. The band is as tight as the paint
+// allows and no tighter.
+// ---------------------------------------------------------------------------
+void GLGizmoMmuSegmentation::rebuild_finer_layer_ranges()
+{
+    const ModelObject *mo = m_c->selection_info() ? m_c->selection_info()->model_object() : nullptr;
+    ModelObject *mo_edit = const_cast<ModelObject *>(mo);
+    m_finer_note = 0; m_finer_mm = 0.0; m_finer_why.clear();
+    if (mo_edit == nullptr)
+        return;
+
+    double lh = 0.2, first = 0.0;
+    if (PresetBundle *pb = wxGetApp().preset_bundle) {
+        const DynamicPrintConfig &pc = pb->prints.get_edited_preset().config;
+        if (auto *o = pc.option<ConfigOptionFloat>("layer_height"))
+            lh = o->value;
+        // The layer grid is 0, first, first + lh, first + 2*lh ... not
+        // multiples of lh. With 0.25 over 0.2 every real boundary sits 0.05
+        // off a multiple, so snapping to multiples lands mid layer and the
+        // slicer fits a partial layer to make up the difference.
+        if (auto *o = pc.option<ConfigOptionFloat>("initial_layer_print_height"))
+            if (o->value > 0.0) first = o->value;
+    }
+    if (first <= 0.0) first = lh;
+
+    // THE RANGES ARE NOT WHAT THE SLICER READS DIRECTLY.
+    // PrintObject::update_layer_height_profile() uses the profile cached on
+    // the ModelObject and only regenerates it from layer_config_ranges when
+    // that cache is empty or fails validation. Leave the cache in place and
+    // a later change to the ranges has no effect on the G-code at all.
+    //
+    // Clearing it is what the layer-height painting tool does as well
+    // (GLCanvas3D.cpp clears the same field before recomputing).
+    mo_edit->layer_height_profile.clear();
+
+    // 1) take away everything this tool owns, ON EVERY OBJECT.
+    //
+    // Cleaning only the selected object looks right and is not. The ranges
+    // live on whichever object was selected when the box was ticked, so an
+    // object never selected again keeps its half-height bands for good, and
+    // the plate goes on slicing them long after the blend they came from is
+    // gone.
+    for (ModelObject *obj : wxGetApp().model().objects) {
+        if (obj == nullptr) continue;
+        bool touched = false;
+        for (auto it = obj->layer_config_ranges.begin(); it != obj->layer_config_ranges.end(); ) {
+            if (it->second.has("layer_height") &&
+                std::abs(it->second.opt_float("layer_height") - lh / 2.0) < 1e-6) {
+                it = obj->layer_config_ranges.erase(it);
+                touched = true;
+            } else
+                ++it;
+        }
+        if (touched)
+            obj->layer_height_profile.clear();
+    }
+
+    const std::vector<Slic3r::MixedBlend> have = project_blends();
+    bool any_wants = false;
+    for (const Slic3r::MixedBlend &b : have) any_wants |= b.finer_layers;
+    if (!any_wants)
+        return;
+
+    // Selectors are built one per MODEL PART, modifiers skipped, so volumes[i]
+    // is the wrong volume the moment an object carries one.
+    std::vector<const ModelVolume *> parts;
+    for (const ModelVolume *mv : mo->volumes)
+        if (mv->is_model_part())
+            parts.push_back(mv);
+
+    const size_t n_phys = m_extruders_colors.size() - m_blend_count;
+    std::vector<std::pair<double,double>> spans;
+    for (size_t i = 0; i < m_triangle_selectors.size(); ++i) {
+        if (!m_triangle_selectors[i] || i >= parts.size()) continue;
+        const Transform3d trafo = parts[i]->get_matrix();
+        for (size_t bi = 0; bi < have.size(); ++bi) {
+            if (!have[bi].finer_layers) continue;
+            const indexed_triangle_set its =
+                m_triangle_selectors[i]->get_facets((EnforcerBlockerType)(n_phys + bi + 1));
+            if (its.indices.empty()) continue;
+            // ONE SPAN PER TRIANGLE. Min and max over a whole colour gives
+            // a single range from the lowest painted point to the highest,
+            // which on a seated figure is both boots and the leg between.
+            //
+            // Per triangle on its own is not the answer either: that was
+            // tried, and merging on literal overlap fragmented sparsely
+            // painted areas into a comb that printed as alternating layer
+            // heights. The clustering step below is what makes per triangle
+            // usable, and it is tested both ways round.
+            std::vector<double> zc(its.vertices.size());
+            for (size_t vi = 0; vi < its.vertices.size(); ++vi)
+                zc[vi] = (trafo * its.vertices[vi].cast<double>()).z();
+            for (const auto &tri : its.indices) {
+                const double a = zc[tri[0]], b = zc[tri[1]], c = zc[tri[2]];
+                spans.emplace_back(std::min({a, b, c}), std::max({a, b, c}));
+            }
+        }
+    }
+    if (spans.empty()) {
+        m_finer_why = _u8L("nothing is painted with that blend yet");
+        return;
+    }
+
+    // Two layers of tolerance: enough to close the gaps brush strokes and
+    // smart fill leave inside one painted area, nowhere near enough to bridge
+    // the leg between two boots. Strict overlap -- what was here before --
+    // turns one sparsely painted region into a comb of bands, which printed
+    // as alternating layer heights across the whole model. Both behaviours
+    // are pinned by tests on mixed_cluster_spans().
+    const std::vector<std::pair<double,double>> merged =
+        Slic3r::mixed_cluster_spans(spans, 2.0 * lh);
+
+    // layer_config_ranges is keyed from the object's first layer, and
+    // ensure_on_bed() levels an object by moving its instance rather than its
+    // geometry, so object space keeps whatever min z the mesh was exported at.
+    const double base = mo->raw_mesh_bounding_box().min.z();
+    auto snap = [lh, first](double z) -> double {
+        if (z <= first * 0.5) return 0.0;
+        return first + std::max(0.0, std::round((z - first) / lh)) * lh;
+    };
+    int added = 0; double total = 0.0;
+    m_finer_bands.clear();
+    for (const auto &sp : merged) {
+        const double z0 = snap(sp.first  - base);
+        const double z1 = snap(sp.second - base);
+        if (z1 - z0 < lh) continue;
+        // Show the real numbers. A summary total cannot tell one wide band
+        // from several narrow ones, and that is the difference between the
+        // feature working and not.
+        if (m_finer_bands.size() < 4) {
+            char bz[64];
+            snprintf(bz, sizeof(bz), "%.2f-%.2f", z0, z1);
+            m_finer_bands.push_back(bz);
+        }
+        ModelConfig &cfg = mo_edit->layer_config_ranges[{z0, z1}];
+        cfg.set_key_value("layer_height", new ConfigOptionFloat(lh / 2.0));
+        // 0 means do not change filament, and the object list refuses to show
+        // a range without the key at all.
+        cfg.set_key_value("extruder", new ConfigOptionInt(0));
+        ++added; total += z1 - z0;
+    }
+    m_finer_note = added;
+    m_finer_mm   = total;
+    if (added == 0)
+        m_finer_why = _u8L("the blended band is under one layer tall");
+
+    notify_layer_ranges_changed(mo);
+}
+
+// Tell the rest of the application that the object's layer ranges moved.
+//
+// WITHOUT THIS NOTHING HAPPENS. PrintObject::slice() opens with
+// `if (! this->set_started(posSlice)) return;`, so while the slicing step is
+// still considered valid it returns at once and the previous layers stand,
+// new ranges and all. Print::apply does not diff layer_config_ranges, so
+// changing them invalidates nothing by itself.
+//
+// Plater::changed_object is the path the object list's own height-range
+// editor uses.
+void GLGizmoMmuSegmentation::notify_layer_ranges_changed(const ModelObject *mo)
+{
+    if (mo == nullptr)
+        return;
+    const ModelObjectPtrs &mos = wxGetApp().model().objects;
+    const auto it = std::find(mos.begin(), mos.end(), mo);
+    if (it == mos.end())
+        return;
+    wxGetApp().plater()->changed_object(int(it - mos.begin()));
+}
+
 std::vector<Slic3r::MixedBlend> GLGizmoMmuSegmentation::project_blends()
 {
     const PresetBundle *pb = wxGetApp().preset_bundle;
@@ -864,168 +1044,63 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
             // supported feature (the height range modifier), and the slicer
             // builds its Z list from layer_config_ranges. So this works out
             // which Z ranges carry blend paint and writes ranges for them.
-            // A CHECKBOX, NOT A BUTTON. A button leaves no way to tell
-            // whether it was ever pressed: the ranges live on the model, the
-            // gizmo forgets, and reopening it shows the same button whether
-            // the object is already halved or not. So the control reads its
-            // state back OFF THE MODEL every frame -- ticked means this object
-            // carries half-height ranges right now -- and unticking takes them
-            // away again. What you see is the real state, not what the gizmo
-            // remembers doing.
-            const ModelObject *mo = m_c->selection_info() ? m_c->selection_info()->model_object() : nullptr;
-            ModelObject *mo_edit = const_cast<ModelObject *>(mo);
-            double lh_cur = 0.2;
-            if (PresetBundle *pb = wxGetApp().preset_bundle)
-                if (auto *o = pb->prints.get_edited_preset().config.option<ConfigOptionFloat>("layer_height"))
-                    lh_cur = o->value;
+            // PER BLEND, NOT PER OBJECT. A striped shirt wants the stripes
+            // and should stay at the full layer height; a hat that has to
+            // read as one colour wants the finest bands it can get. One
+            // switch for the whole object cannot serve both, so the flag
+            // lives on the blend and this ticks the one you have selected.
+            //
+            // Named "Z band" on purpose. It halves the layer height over the
+            // Z the blend occupies, across the WHOLE object, not over the
+            // painted area -- a printed layer has one height for everything
+            // in it, so there is no other possibility, and calling it
+            // anything else would promise something unbuildable.
+            const size_t n_phys_ui = m_extruders_colors.size() - m_blend_count;
+            const int    sel_blend = (m_selected_extruder_idx >= (int)n_phys_ui)
+                                   ? m_selected_extruder_idx - (int)n_phys_ui : -1;
 
-            bool finer_on = false;
-            if (mo != nullptr)
-                for (const auto &r : mo->layer_config_ranges)
-                    if (r.second.has("layer_height") &&
-                        std::abs(r.second.opt_float("layer_height") - lh_cur / 2.0) < 1e-6) {
-                        finer_on = true;
-                        break;
-                    }
-
-            if (!have.empty() && m_imgui->bbl_checkbox(_L("Finer layers on blends"), finer_on)) {
-                if (!finer_on) {
-                    // Unticked: take back only the ranges that are at half the
-                    // current layer height. A range the user made by hand at
-                    // some other height is left alone.
-                    if (mo_edit != nullptr) {
-                        for (auto it = mo_edit->layer_config_ranges.begin();
-                             it != mo_edit->layer_config_ranges.end(); ) {
-                            if (it->second.has("layer_height") &&
-                                std::abs(it->second.opt_float("layer_height") - lh_cur / 2.0) < 1e-6)
-                                it = mo_edit->layer_config_ranges.erase(it);
-                            else
-                                ++it;
+            if (!have.empty() && sel_blend >= 0 && sel_blend < (int)have.size()) {
+                bool finer_on = have[size_t(sel_blend)].finer_layers;
+                if (m_imgui->bbl_checkbox(_L("Finer layers over its Z band"), finer_on)) {
+                    if (PresetBundle *pb = wxGetApp().preset_bundle) {
+                        ConfigOptionStrings *o = pb->project_config
+                            .option<ConfigOptionStrings>("mixed_filament_defs", true);
+                        if (sel_blend < (int)o->values.size()) {
+                            Slic3r::MixedBlend nb = have[size_t(sel_blend)];
+                            nb.finer_layers = finer_on;
+                            o->values[size_t(sel_blend)] = Slic3r::mixed_blend_to_string(nb);
                         }
                     }
-                    m_finer_note = 0;
-                    m_finer_mm   = 0.0;
-                } else {
-                const size_t n_phys = m_extruders_colors.size() - m_blend_count;
-                double lh = 0.2;
-                if (PresetBundle *pb = wxGetApp().preset_bundle)
-                    if (auto *o = pb->prints.get_edited_preset().config.option<ConfigOptionFloat>("layer_height"))
-                        lh = o->value;
-
-                // Z spans of every triangle painted with a blend state. Done
-                // per volume and pushed through that volume's transform,
-                // because a selector's coordinates are the volume's own.
-                // THE SELECTORS ARE NOT INDEXED LIKE volumes. init_model_object()
-                // builds one selector per MODEL PART, skipping modifiers and
-                // support blockers, so mo->volumes[i] is the wrong volume --
-                // and therefore the wrong transform -- the moment an object
-                // carries one. Rebuild the same filtered list to index against.
-                std::vector<const ModelVolume *> parts;
-                if (mo != nullptr)
-                    for (const ModelVolume *mv : mo->volumes)
-                        if (mv->is_model_part())
-                            parts.push_back(mv);
-
-                std::vector<std::pair<double,double>> spans;
-                for (size_t i = 0; i < m_triangle_selectors.size(); ++i) {
-                    if (!m_triangle_selectors[i] || i >= parts.size()) continue;
-                    const Transform3d trafo = parts[i]->get_matrix();
-                    for (size_t st = n_phys; st < m_extruders_colors.size(); ++st) {
-                        const indexed_triangle_set its =
-                            m_triangle_selectors[i]->get_facets((EnforcerBlockerType)(st + 1));
-                        if (its.indices.empty()) continue;
-                        double lo = 1e9, hi = -1e9;
-                        for (const Vec3f &v : its.vertices) {
-                            const double z = (trafo * v.cast<double>()).z();
-                            lo = std::min(lo, z); hi = std::max(hi, z);
-                        }
-                        if (hi > lo) spans.emplace_back(lo, hi);
-                    }
+                    this->rebuild_finer_layer_ranges();
                 }
-                // Merge only TRUE overlaps. Merging anything within a layer
-                // height of each other would swallow the gap between two
-                // separate blended bands and halve the solid colour between
-                // them for nothing.
-                std::sort(spans.begin(), spans.end());
-                std::vector<std::pair<double,double>> merged;
-                for (const auto &sp : spans) {
-                    if (!merged.empty() && sp.first <= merged.back().second)
-                        merged.back().second = std::max(merged.back().second, sp.second);
-                    else
-                        merged.push_back(sp);
-                }
-                // WHERE ZERO IS. layer_config_ranges is keyed from the
-                // object's FIRST LAYER -- the object list's first range starts
-                // at 0.0 and slicing measures it from the object bottom. The
-                // spans above are OBJECT space, and ensure_on_bed() levels an
-                // object by moving its INSTANCE, never its geometry, so object
-                // space keeps whatever min z the mesh was exported with.
-                // Without this the halved band lands that far from the paint,
-                // silently, and on a mesh exported bottom-at-zero it would
-                // have looked correct in testing.
-                const double base = mo ? mo->raw_mesh_bounding_box().min.z() : 0.0;
-
-                int added = 0; double total = 0.0;
-                if (mo_edit) for (const auto &sp : merged) {
-                    // NEAREST layer boundary, not outward. Rounding outward
-                    // put the 0.2 -> 0.1 transition a layer or two clear of
-                    // the paint, out in the solid colour -- which is the worst
-                    // place for it. A layer height change is a step in
-                    // volumetric flow, and a flow step mid-run on one head
-                    // shows at the seam. On a COLOUR boundary the head changes
-                    // anyway, and the prime that comes with the change
-                    // re-establishes flow, so the step costs nothing.
-                    //
-                    // So the range ends where the paint ends, to within half a
-                    // layer. The price is that the blend's last band can be
-                    // clipped short; a visible line in solid colour is worse.
-                    const double z0 = std::max(0.0, std::round((sp.first  - base) / lh) * lh);
-                    const double z1 =               std::round((sp.second - base) / lh) * lh;
-                    if (z1 - z0 < lh) continue;
-                    ModelConfig &cfg = mo_edit->layer_config_ranges[{z0, z1}];
-                    cfg.set_key_value("layer_height", new ConfigOptionFloat(lh / 2.0));
-                    // "extruder" = 0 means DO NOT CHANGE FILAMENT, and the
-                    // object list refuses to show a range without the key at
-                    // all -- ObjectList::add_layer_item() returns early on
-                    // !config.has("extruder"). Without this the ranges are
-                    // invisible in the tree and cannot be deleted, so the
-                    // only way out of a mistake would be undo. Same two keys
-                    // the object list's own get_default_layer_config() writes.
-                    cfg.set_key_value("extruder", new ConfigOptionInt(0));
-                    ++added; total += z1 - z0;
-                }
-                m_finer_note = added;
-                m_finer_mm   = total;
-                // A silent no-op is the worst outcome: the tick springs back
-                // and nothing says why. Name the actual reason.
-                if (added == 0)
-                    m_finer_why = merged.empty()
-                        ? _u8L("nothing on this object is painted with a blend yet")
-                        : _u8L("the blended band is under one layer tall");
-                else
-                    m_finer_why.clear();
-                }
+            } else if (!have.empty()) {
+                m_imgui->text(_L("Select a blend to set finer layers for it"));
             }
             if (ImGui::IsItemHovered())
-                m_imgui->tooltip(_L("Halves the layer height over the Z range that actually carries "
-                                    "a blend, and nowhere else. Narrower bands read as a colour "
-                                    "sooner, and the extra time is paid only over that band. "
-                                    "Ticked means this object is halved right now. It is read back "
-                                    "from the object, not remembered, so it stays right after a "
-                                    "reload. Unticking removes the ranges again. They also appear "
-                                    "in the object list, where they can be edited or deleted one "
-                                    "at a time. "
-                                    "A whole layer has one height, so the Z band is halved across "
-                                    "the whole of this object, not only the painted part of it."),
+                m_imgui->tooltip(_L("Halves the layer height over the Z BAND this blend occupies. "
+                                    "Not the painted area: a printed layer has one height for "
+                                    "everything in it, so every part of the object at those "
+                                    "heights is halved too. Worth it where the blend is most of "
+                                    "the cross section, such as a vase or a shade; poor value "
+                                    "where it is a small detail on a large part. "
+                                    "The setting belongs to this blend, so a striped shirt can "
+                                    "stay coarse while a hat on the same model goes fine. It is "
+                                    "saved with the blend and travels in the 3MF. The height "
+                                    "ranges it creates also appear in the object list."),
                                  max_tooltip_width);
             if (!m_finer_why.empty()) {
                 ImGui::SameLine();
                 m_imgui->warning_text(from_u8(m_finer_why));
             }
             if (m_finer_note > 0) {
-                ImGui::SameLine();
-                m_imgui->text(from_u8(std::to_string(m_finer_note) + _u8L(" range(s), ")
-                              + std::to_string((int)std::lround(m_finer_mm)) + _u8L(" mm halved")));
+                std::string msg = std::to_string(m_finer_note) + _u8L(" Z band(s), ")
+                                + std::to_string((int)std::lround(m_finer_mm))
+                                + _u8L(" mm halved:");
+                for (const std::string &b : m_finer_bands)
+                    msg += " " + b;
+                if ((int)m_finer_bands.size() < m_finer_note)
+                    msg += " ...";
+                m_imgui->text(from_u8(msg));
             }
 
             // take the most recent one back off, for when one gets made by mistake
