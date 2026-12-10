@@ -3246,12 +3246,7 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 10;
     def->mode = comAdvanced;
-    // ON by default. It can only fire where the layer height really steps AND
-    // no tool change is already parking the head, so it costs nothing on a
-    // multi-colour print and is exactly what a painted band on a single
-    // colour needs. Still a number rather than hard-coded, because the right
-    // dwell is a question for the machine and nobody has printed one yet.
-    def->set_default_value(new ConfigOptionFloat(0.5));
+    def->set_default_value(new ConfigOptionFloat(0));
 
     def = this->add("layer_height_change_threshold", coFloat);
     def->label = L("Layer height change threshold");

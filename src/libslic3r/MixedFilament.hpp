@@ -13,7 +13,7 @@
 #include <vector>
 #include <cstddef>
 
-namespace Slic3r { class ModelObject; class DynamicPrintConfig; }
+namespace Slic3r { class ModelObject; }
 
 namespace Slic3r {
 
@@ -267,17 +267,6 @@ struct LayerBandParams {
     size_t num_physical       = 4;
     int    blend_divisor      = 2;     // blends print at layer_height / this
     int    paint_divisor      = 2;     // painted areas likewise
-
-    // Given one, supports are made to follow the object's layer heights
-    // whenever a band is written.
-    //
-    // They cannot be left independent. Inside a 0.1 band the sequence becomes
-    // object, object, support at 0.2, object, object -- a layer height change
-    // at every support layer, each one a step in volumetric flow needing a
-    // park and re-prime. That is a park every two layers for the whole band.
-    // Orca already forces the same setting off when a prime tower is enabled,
-    // for the same reason.
-    DynamicPrintConfig *print_config = nullptr;
 };
 
 // Returns how many ranges were written. `mo` is modified in place and its

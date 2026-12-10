@@ -403,13 +403,6 @@ int mixed_rebuild_layer_bands(ModelObject                   &mo,
             ++added;
         }
     }
-    // Supports have to follow the object through a band, or the height
-    // changes at every support layer and the extruder is parked twice per
-    // 0.2 mm of height.
-    if (added > 0 && params.print_config != nullptr)
-        if (auto *o = params.print_config->option<ConfigOptionBool>("independent_support_layer_height", true))
-            o->value = false;
-
     return added;
 }
 
