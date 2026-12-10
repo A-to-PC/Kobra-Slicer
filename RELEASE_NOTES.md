@@ -4,12 +4,21 @@
 
 Finer layers where you ask for them, with or without a blend.
 
+> ### Windows and Linux at release, macOS to follow
+>
+> **macOS is not in this release yet.** Both Mac architectures compiled, but the job that
+> combines them into a universal build could not get a runner -- GitHub cancels a macOS job it
+> cannot place rather than queueing it, twice in a row here, fifteen minutes each with no
+> machine ever assigned. It is a capacity problem on their side, not a build failure. The DMG
+> will be added to this same release once a runner is available; on past form that is the
+> middle of the afternoon, Australian eastern time.
+>
 > ### Windows is the only tested platform
 >
 > The Windows installer was built, installed and printed from before this release went out.
-> **The macOS and Linux builds are produced by CI and have never been run by anyone.** They
-> compile; that is the whole of what is known about them. Nobody on this project owns a Mac
-> and Linux has not been smoke-tested either.
+> **The Linux builds are produced by CI and have never been run by anyone.** They compile; that
+> is the whole of what is known about them. The same will be true of the macOS build when it
+> arrives: nobody on this project owns a Mac.
 >
 > They are published because an untested build someone can try beats no build at all. If you
 > run either, please say so in an [issue](https://github.com/A-to-PC/Kobra-Slicer/issues) or a
