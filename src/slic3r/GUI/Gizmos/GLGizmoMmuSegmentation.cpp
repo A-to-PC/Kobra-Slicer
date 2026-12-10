@@ -646,10 +646,11 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
 
         if (m_mix_a > int(n_real)) m_mix_a = 0;
         if (m_mix_b > int(n_real)) m_mix_b = 0;
+        if (m_mix_c > int(n_real)) m_mix_c = 0;
 
         if (n_real >= 2) {
             ImGui::Separator();
-            m_imgui->text(_L("Mix two filaments"));
+            m_imgui->text(_L("Mix two or three filaments"));
 
             // A BLEND IS ONLY CHEAP ON A MACHINE WITH A NOZZLE PER COLOUR.
             // On a single-nozzle multi-material printer -- which is what the
@@ -674,21 +675,37 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
             }
 
             const ColorRGBA empty(0.22f, 0.22f, 0.24f, 1.f);
-            for (int which = 0; which < 2; ++which) {
-                int &slot = (which == 0) ? m_mix_a : m_mix_b;
+            // Third slot is OPTIONAL and sits empty until it is filled, so
+            // the two filament case looks and behaves exactly as it did. Its
+            // picker carries an empty swatch at the front to put it back.
+            int        *slots[3] = { &m_mix_a, &m_mix_b, &m_mix_c };
+            const char *bids[3]  = { "###mix_slot_a", "###mix_slot_b", "###mix_slot_c" };
+            const char *pids[3]  = { "mix_pick_a", "mix_pick_b", "mix_pick_c" };
+            for (int which = 0; which < 3; ++which) {
+                int &slot = *slots[which];
                 if (which) ImGui::SameLine();
                 ColorRGBA sw = (slot >= 1) ? physical[slot - 1] : empty;
-                const std::string bid = (which == 0) ? "###mix_slot_a" : "###mix_slot_b";
-                if (draw_color_button(300 + which, bid, sw, sw, false, scale, false))
-                    ImGui::OpenPopup(which == 0 ? "mix_pick_a" : "mix_pick_b");
+                if (draw_color_button(300 + which, bids[which], sw, sw, false, scale, false))
+                    ImGui::OpenPopup(pids[which]);
                 if (ImGui::IsItemHovered())
                     m_imgui->tooltip(slot >= 1
                         ? from_u8((_u8L("Filament ") + std::to_string(slot)))
-                        : _L("Click and choose a filament"), max_tooltip_width);
+                        : (which == 2 ? _L("Optional third filament")
+                                      : _L("Click and choose a filament")), max_tooltip_width);
 
-                if (ImGui::BeginPopup(which == 0 ? "mix_pick_a" : "mix_pick_b")) {
+                if (ImGui::BeginPopup(pids[which])) {
+                    if (which == 2) {
+                        ColorRGBA none = empty;
+                        if (draw_color_button(399, "###mixpick_2_none", none, none,
+                                              slot == 0, scale, false)) {
+                            slot = 0;
+                            ImGui::CloseCurrentPopup();
+                        }
+                        if (ImGui::IsItemHovered())
+                            m_imgui->tooltip(_L("No third filament"), max_tooltip_width);
+                    }
                     for (size_t f = 1; f <= n_real; ++f) {
-                        if (f > 1) ImGui::SameLine();
+                        if (f > 1 || which == 2) ImGui::SameLine();
                         const std::string pid = "###mixpick_" + std::to_string(which)
                                               + "_" + std::to_string(f);
                         // draw_color_button takes its 4th argument by
@@ -708,8 +725,10 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
             }
 
             // the result, so you are never guessing what you are about to make
+            const bool has_c  = m_mix_c >= 1;
             const bool picked = m_mix_a >= 1 && m_mix_b >= 1;
-            const bool same   = picked && m_mix_a == m_mix_b;
+            const bool same   = picked && (m_mix_a == m_mix_b ||
+                                           (has_c && (m_mix_c == m_mix_a || m_mix_c == m_mix_b)));
             // ---- SHADE -------------------------------------------------
             // One slider instead of ten radio buttons. Its stops are every
             // DISTINCT ratio from 1:5 to 5:1 -- 19 of them, because 2:2 is
@@ -723,7 +742,7 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
             // The stops are NOT evenly spaced in colour, and that is the
             // truth rather than a flaw: 3:2, 4:3 and 5:4 land within a few
             // levels of each other on black and white. The swatch shows it.
-            if (picked && !same) {
+            if (picked && !same && !has_c) {
                 std::vector<std::pair<int,int>> order;
                 for (int a = 1; a <= 5; ++a)
                     for (int b = 1; b <= 5; ++b) {
@@ -768,6 +787,33 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                                      max_tooltip_width);
             }
 
+            // ---- THREE FILAMENTS ---------------------------------------
+            // The shade slider is a two filament idea: it walks every distinct
+            // ratio from 1:5 to 5:1 sorted by the lightness the PAIR makes.
+            // With three components that ordering is not one dimensional any
+            // more, so rather than invent a surface to drag on, each filament
+            // gets its own count of layers per cycle and the swatch shows the
+            // result. Same arithmetic underneath, it is weights either way.
+            if (picked && !same && has_c) {
+                ImGui::AlignTextToFramePadding();
+                m_imgui->text(_L("Layers each"));
+                int       *w[3]   = { &m_mix_wa, &m_mix_wb, &m_mix_wc };
+                const int  fid[3] = { m_mix_a, m_mix_b, m_mix_c };
+                for (int i = 0; i < 3; ++i) {
+                    ImGui::SameLine();
+                    ImGui::PushItemWidth(58.f * scale);
+                    const std::string tag = "###mix_w" + std::to_string(i);
+                    const std::string lab = std::to_string(fid[i]) + ": %d";
+                    if (ImGui::SliderInt(tag.c_str(), w[i], 1, 5, lab.c_str()))
+                        *w[i] = std::max(1, std::min(5, *w[i]));
+                    ImGui::PopItemWidth();
+                }
+                if (ImGui::IsItemHovered())
+                    m_imgui->tooltip(_L("How many layers of each filament per cycle. The "
+                                        "label in front of each is the filament number."),
+                                     max_tooltip_width);
+            }
+
             // Built AFTER the slider so the swatch shows the shade chosen on
             // THIS frame. Built before it, the preview lagged one frame behind
             // the drag.
@@ -777,6 +823,9 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     Slic3r::MixedComponent{(unsigned int)m_mix_a, std::max(1, m_mix_wa)});
                 probe.components.push_back(
                     Slic3r::MixedComponent{(unsigned int)m_mix_b, std::max(1, m_mix_wb)});
+                if (has_c)
+                    probe.components.push_back(
+                        Slic3r::MixedComponent{(unsigned int)m_mix_c, std::max(1, m_mix_wc)});
                 probe.lighting = m_mix_lighting;
             }
             m_imgui->text("=");
@@ -785,24 +834,32 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
             draw_color_button(302, "###mix_result", result, result, false, scale, false);
             if (ImGui::IsItemHovered())
                 m_imgui->tooltip(picked && !same
-                    ? _L("The colour these two will make")
-                    : _L("Pick two different filaments"), max_tooltip_width);
+                    ? _L("The colour these will make")
+                    : _L("Pick two or three different filaments"), max_tooltip_width);
 
+            // Two blends are the same blend when they name the same filaments
+            // with the same weights, whatever order they were picked in. Done
+            // on a sorted copy rather than by hand, because by hand only ever
+            // covered the two component case.
             bool dupe = false;
-            if (picked && !same)
+            if (picked && !same) {
+                auto norm = [](std::vector<Slic3r::MixedComponent> v) {
+                    std::sort(v.begin(), v.end(), [](const Slic3r::MixedComponent &l,
+                                                     const Slic3r::MixedComponent &r) {
+                        return l.filament_id != r.filament_id ? l.filament_id < r.filament_id
+                                                              : l.weight < r.weight;
+                    });
+                    return v;
+                };
+                // 2/4 at 1:1 and 2/4 at 1:3 are two different greys, so the
+                // weights are part of what makes a blend unique.
+                const std::vector<Slic3r::MixedComponent> mine = norm(probe.components);
                 for (const Slic3r::MixedBlend &x : have)
-                    if (x.components.size() == 2) {
-                        const int p = int(x.components[0].filament_id);
-                        const int q = int(x.components[1].filament_id);
-                        const int pw = x.components[0].weight;
-                        const int qw = x.components[1].weight;
-                        // 2/4 at 1:1 and 2/4 at 1:3 are two different greys,
-                        // so the ratio is part of what makes a blend unique
-                        if (x.lighting == m_mix_lighting &&
-                            ((p == m_mix_a && q == m_mix_b && pw == m_mix_wa && qw == m_mix_wb) ||
-                             (p == m_mix_b && q == m_mix_a && pw == m_mix_wb && qw == m_mix_wa)))
-                            dupe = true;
-                    }
+                    if (x.lighting == m_mix_lighting &&
+                        x.components.size() == mine.size() &&
+                        norm(x.components) == mine)
+                        dupe = true;
+            }
             const bool room = m_extruders_colors.size() < GLGizmoMmuSegmentation::EXTRUDERS_LIMIT;
             const bool can  = picked && !same && !dupe && room;
 
@@ -855,8 +912,11 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                 if (pb != nullptr) {
                     Slic3r::MixedBlend nb = probe;
                     nb.name = std::to_string(m_mix_a) + "/" + std::to_string(m_mix_b);
-                    if (m_mix_wa != 1 || m_mix_wb != 1)
+                    if (has_c) nb.name += "/" + std::to_string(m_mix_c);
+                    if (m_mix_wa != 1 || m_mix_wb != 1 || (has_c && m_mix_wc != 1)) {
                         nb.name += " " + std::to_string(m_mix_wa) + ":" + std::to_string(m_mix_wb);
+                        if (has_c) nb.name += ":" + std::to_string(m_mix_wc);
+                    }
                     if (m_mix_lighting == Slic3r::MixedBlend::Lighting::AcrossLayers)
                         nb.name += " lit~";
                     else if (m_mix_lighting == Slic3r::MixedBlend::Lighting::ThroughLayers)
@@ -867,8 +927,8 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     this->init_extruders_data();
                     // select it -- you pressed Mix to paint with it
                     m_selected_extruder_idx = int(m_extruders_colors.size()) - 1;
-                    m_mix_a = m_mix_b = 0;
-                    m_mix_wa = m_mix_wb = 1;
+                    m_mix_a = m_mix_b = m_mix_c = 0;
+                    m_mix_wa = m_mix_wb = m_mix_wc = 1;
                     m_mix_lighting = Slic3r::MixedBlend::Lighting::Reflected;
                 }
             }
@@ -950,8 +1010,9 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
                     const float d = oklab_distance(want, physical[i-1]);
                     if (d < best) { best = d; bsolid = int(i); }
                 }
-                if (bsolid) { m_mix_a = m_mix_b = 0; m_mix_match_note = bsolid; }
-                else        { m_mix_a = ba; m_mix_b = bb; m_mix_wa = bwa; m_mix_wb = bwb; m_mix_match_note = 0; }
+                if (bsolid) { m_mix_a = m_mix_b = m_mix_c = 0; m_mix_match_note = bsolid; }
+                else        { m_mix_a = ba; m_mix_b = bb; m_mix_c = 0;
+                              m_mix_wa = bwa; m_mix_wb = bwb; m_mix_wc = 1; m_mix_match_note = 0; }
                 m_mix_match_dist = best;
             }
             if (ImGui::IsItemHovered())

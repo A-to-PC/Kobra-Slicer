@@ -158,8 +158,10 @@ protected:
     size_t m_blend_count { 0 };
     int    m_mix_a { 0 };   // 0 = empty, waiting to be filled
     int    m_mix_b { 0 };
+    int    m_mix_c { 0 };   // optional third, 0 = not used
     int    m_mix_wa { 1 };  // layers per cycle each side owns
     int    m_mix_wb { 1 };
+    int    m_mix_wc { 1 };
     // Which way light crosses the layers; prediction only, never the G-code.
     Slic3r::MixedBlend::Lighting m_mix_lighting { Slic3r::MixedBlend::Lighting::Reflected };
     float  m_mix_target[3] { 0.6f, 0.6f, 0.6f };  // the colour you are asking for
