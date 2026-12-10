@@ -144,6 +144,11 @@ void GLGizmoLayerHeight::on_set_state()
                 if (auto *o = pb->project_config.option<ConfigOptionStrings>("mixed_filament_defs"))
                     blends = Slic3r::MixedFilaments::from_config(o->values).blends;
                 p.num_physical = (size_t)wxGetApp().filaments_cnt();
+                // Supports have to follow the object through a band here too.
+                // This was missed when print_config was added to the params:
+                // blends got it, paint did not, and supports stayed at the
+                // full layer height under a painted face.
+                p.print_config = &pb->prints.get_edited_preset().config;
             }
             p.paint_divisor = m_fraction;
             Slic3r::mixed_rebuild_layer_bands(*mo, blends, p);
