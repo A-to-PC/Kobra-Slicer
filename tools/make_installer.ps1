@@ -81,6 +81,25 @@ Get-ChildItem $resSrc -Recurse -File | ForEach-Object {
 }
 Write-Host "every resource present in staging at the same size"
 
+# NEVER OVERWRITE A BUILD. ISCC writes to a filename built from the version
+# alone, so a second build of the same version silently replaces the first.
+# That is how the released 1.2.2 installer was lost: a rebuild on the same
+# version number landed on top of the binary that had actually shipped, and
+# there was no copy of it left anywhere. A failed build, a reverted build and
+# the one that went out all have the same name and only the last one survives.
+# So move any existing file aside, stamped with its own build time, before
+# packaging. The current build keeps the clean name; every earlier one is kept.
+$outDir  = Join-Path $root 'build\installer_output'
+$outFile = Join-Path $outDir ("KobraSlicer_Windows_Installer_V{0}.exe" -f $incVer)
+if (Test-Path $outFile) {
+    $archive = Join-Path $outDir 'superseded'
+    if (-not (Test-Path $archive)) { New-Item -ItemType Directory -Path $archive | Out-Null }
+    $stamp = (Get-Item $outFile).LastWriteTime.ToString('yyyyMMdd-HHmmss')
+    $kept  = Join-Path $archive ("KobraSlicer_Windows_Installer_V{0}_{1}.exe" -f $incVer, $stamp)
+    Move-Item $outFile $kept
+    Write-Host "kept the previous V$incVer build as superseded\$(Split-Path $kept -Leaf)"
+}
+
 & $iscc (Join-Path $root 'KobraSlicer.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
 Write-Host "installer built from binaries dated $(((Get-Item (Join-Path $built 'KobraSlicer.dll')).LastWriteTime))"
