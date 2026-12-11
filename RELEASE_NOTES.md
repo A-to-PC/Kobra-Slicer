@@ -41,6 +41,10 @@ and sliced correctly, which is why it was not caught sooner.
 
 ### Added
 
+Not planned for this release, and not on the roadmap for a while yet. It was brought forward
+and built straight after the fix, because a release that had to be pulled should come back
+with more in it than the thing that was wrong with it. Consider it an apology.
+
 **A mix can use three filaments.** The Mix panel has a third slot. Leave it empty for the
 usual two filament blend and nothing changes. Fill it and you get a three way mix, with a
 layer count for each of the three so you can weight it however you like, for example two
