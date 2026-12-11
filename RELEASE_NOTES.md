@@ -1,6 +1,64 @@
 # Kobra Slicer — Release Notes
 
-## v1.2.2 - 10/12/2026
+## v1.2.3 - 11/12/2026
+
+Blended regions slice correctly again, and a mix can use three filaments.
+
+> ### Why 1.2.2 was withdrawn
+>
+> 1.2.2 was tested, printed from, and approved for release. Changes were then made to the
+> code after that approval and before the release build. They had not been asked for, and
+> they were not known about until the release was already public and a new model was put
+> through the installed slicer.
+>
+> That slicer had a fault. A blended colour region could be left out of the sliced G-code
+> completely. Where the blend covered only part of a layer the rest of that layer still
+> printed and the fault could pass unnoticed. Where it covered a whole cross section, that
+> part of the model was absent and the print had a void in it. On the test piece, two 6 mm
+> sections of a 30 mm part had no toolpaths at all, stepping straight from Z 2.05 to Z 8.25
+> and from Z 20.05 to Z 26.25, with filaments 2, 3 and 4 extruding nothing.
+>
+> The downloads were pulled the same morning it was found. If you installed 1.2.2, replace
+> it with this build. Nothing approved for release will be touched again between the approval
+> and the build.
+
+### Fixed
+
+**A blended region is no longer dropped from the slice.** When you paint with a blend, the
+slicer resolves it to a real filament on each layer. The region for that real filament was
+only being created if you had also painted that same filament directly somewhere else on the
+model. If you had not, the blend's area was cut out of the base region and nothing was put
+back in its place, so the toolpaths for it were never generated. On a model where the blend
+covers the full cross section the layer came out empty and vanished from the file.
+
+A blend now registers every filament it resolves to, so the regions exist whether or not those
+colours appear anywhere else. Same test piece, same paint: 218 layers with no gap, against 101
+layers and two voids before.
+
+This was only ever visible on a model painted with a blend and nothing else. Any model that
+also used the blend's component colours as flat paint had the regions created for that reason
+and sliced correctly, which is why it was not caught sooner.
+
+### Added
+
+**A mix can use three filaments.** The Mix panel has a third slot. Leave it empty for the
+usual two filament blend and nothing changes. Fill it and you get a three way mix, with a
+layer count for each of the three so you can weight it however you like, for example two
+layers of one to one each of the others.
+
+The shade slider is for two filament mixes only. With three filaments there is no single axis
+to slide along, so the three layer counts replace it. A three way mix is named for its parts,
+2/4/1, with the ratio appended when the layers are not even, 2/4/1 2:1:1.
+
+Picking the same filament in two slots is refused, as it always was. To go back to two
+filaments, open the third slot and choose the empty swatch at the top of the list.
+
+### Still true from 1.2.2
+
+Everything in the 1.2.2 notes below applies, including the two behaviour changes a layer
+height band brings with it and the known limitations. Windows is the only tested platform.
+
+## v1.2.2 - 10/12/2026 (withdrawn, see 1.2.3 above)
 
 Finer layers where you ask for them, with or without a blend.
 
