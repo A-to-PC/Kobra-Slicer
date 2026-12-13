@@ -67,7 +67,7 @@
 		"0",
 		"0"
 	],
-	"machine_end_gcode": ";end_gcode\nG1 X150 Y150 E-1.2 F12000\nG1 Z256 F600",
+	"machine_end_gcode": ";end_gcode\nG1 X150 Y150 E-1.2 F12000\nG1 Z180 F600",
 	"machine_load_filament_time": "0",
 	"machine_max_acceleration_e": [
 		"5000",
