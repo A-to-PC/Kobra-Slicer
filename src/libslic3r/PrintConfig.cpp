@@ -5316,6 +5316,23 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloats { 10. });
 
+    def = this->add("toolchange_prime_length", coFloats);
+    def->label = L("Prime after pickup");
+    def->full_label = "Prime after pickup (toolchange)";
+    def->tooltip = L("Only used when the prime tower is off. The object-side prime always restores exactly "
+                     "the toolchange retraction length first, so the void the park pull made is refilled and "
+                     "no filament leaves the nozzle. This value is EXTRA filament pushed in on top of that "
+                     "restore, as the last thing before the first extrusion, to replace ooze lost from the "
+                     "melt zone while the head was parked. Leave it at 0 (the default) for a balanced restore, "
+                     "which is almost always what you want; raise it only for a head that starts its first "
+                     "bead light. Because the restore is now independent, raising the toolchange retraction "
+                     "length for a stringy head no longer starves the object. Anything set here has nowhere "
+                     "to go but out, and too much lands as a dot at the start of the first bead.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats { 0. });
+
     def = this->add("z_hop", coFloats);
     def->label = L("Z-hop height");
     def->tooltip = L("Whenever the retraction is done, the nozzle is lifted a little to create clearance between nozzle and the print. "
@@ -6880,6 +6897,18 @@ void PrintConfigDef::init_fff_params()
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionBool(false));
 
+    def = this->add("anchor_right_middle", coBool);
+    def->label = L("Print beside the docks");
+    def->tooltip = L("Creator 5 Pro. The heads dock along the whole right side of the plate, so the right "
+                     "middle is next to a dock whichever head is coming or going. With this on, objects are "
+                     "dropped there when loaded and spaced leftwards from there, and each colour's run of "
+                     "objects is ordered to begin on that side, so the first move after picking a head up is "
+                     "a short one. The ordering half only applies with the prime tower off: with a tower, the "
+                     "tower is the right thing to order around and nothing changes. Keep it off on any other "
+                     "machine: nothing else docks along an edge like this.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("prime_tower_enable_framework", coBool);
     def->label = L("Internal ribs");
     def->tooltip = L("Enable internal ribs to increase the stability of the prime tower.");
@@ -7422,7 +7451,7 @@ void PrintConfigDef::init_extruder_option_keys()
         "extruder_printable_height", "nozzle_volume", "nozzle_type", "nozzle_flush_dataset",
         "retraction_length", "z_hop", "z_hop_types", "travel_slope", "retract_lift_above", "retract_lift_below", "retract_lift_enforce", "retraction_speed", "deretraction_speed",
         "retract_before_wipe", "retract_restart_extra", "retraction_minimum_travel", "wipe", "wipe_distance",
-        "retract_when_changing_layer", "retract_length_toolchange", "retract_restart_extra_toolchange", "extruder_colour",
+        "retract_when_changing_layer", "retract_length_toolchange", "toolchange_prime_length", "retract_restart_extra_toolchange", "extruder_colour",
         "default_filament_profile","retraction_distances_when_cut","long_retractions_when_cut"
     };
 
@@ -7454,7 +7483,7 @@ void PrintConfigDef::init_filament_option_keys()
         "filament_diameter", "min_layer_height", "max_layer_height","volumetric_speed_coefficients",
         "retraction_length", "z_hop", "z_hop_types", "retract_lift_above", "retract_lift_below", "retract_lift_enforce", "retraction_speed", "deretraction_speed",
         "retract_before_wipe", "retract_restart_extra", "retraction_minimum_travel", "wipe", "wipe_distance",
-        "retract_when_changing_layer", "retract_length_toolchange", "retract_restart_extra_toolchange", "filament_colour",
+        "retract_when_changing_layer", "retract_length_toolchange", "toolchange_prime_length", "retract_restart_extra_toolchange", "filament_colour",
         "default_filament_profile","retraction_distances_when_cut","long_retractions_when_cut"/*,"filament_seam_gap"*/
     };
 
@@ -8529,6 +8558,7 @@ std::set<std::string> printer_options_with_variant_1 = {
     "wipe_distance",
     "retract_before_wipe",
     "retract_length_toolchange",
+    "toolchange_prime_length",
     "retract_restart_extra",
     "retract_restart_extra_toolchange",
     "long_retractions_when_cut",

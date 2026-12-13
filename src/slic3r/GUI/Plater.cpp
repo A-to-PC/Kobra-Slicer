@@ -56,6 +56,7 @@
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/MixedFilament.hpp"
 #include "libslic3r/SLA/Hollowing.hpp"
 #include "libslic3r/SLA/SupportPoint.hpp"
@@ -7224,6 +7225,39 @@ std::vector<size_t> Plater::priv::load_model_objects(const ModelObjectPtrs& mode
         auto offset = instance->get_offset();
         auto start_point = this->bed.build_volume().bounding_volume2d().center();
         bool plate_empty = partplate_list.get_curr_plate()->empty();
+        // Kobra: towerless Creator 5 Pro. The heads dock along the whole right side, so a newly
+        // loaded object is dropped by the docks rather than in the middle of the bed. Only the seed
+        // point and the grid step move: get_nearest_empty_cell() still does the work, and because its
+        // grid is phase aligned to the seed, further objects step leftwards from the edge instead of
+        // outwards from the centre. The step has to be the object's own footprint rather than the
+        // default 10 mm, or anything wider than a cell would overlap its neighbour, and the seed has
+        // to clear the edge by half that footprint or the first object would hang off the plate. This
+        // is a starting position, not a final one -- arrange is what guarantees brim and support
+        // clearance, and with anchor_right_middle on it packs to this same side.
+        // opt_bool() dereferences the option without checking, so a preset saved before this option
+        // existed would crash on import. Look it up and test the pointer instead.
+        const ConfigOptionBool *anchor_opt = wxGetApp().preset_bundle->prints.get_edited_preset()
+                                                 .config.option<ConfigOptionBool>("anchor_right_middle");
+        if (anchor_opt != nullptr && anchor_opt->value) {
+            const BoundingBoxf3 bv   = partplate_list.get_curr_plate()->get_build_volume();
+            const Vec3d         size = instance->get_object()->instance_bounding_box(0).size();
+            // Leave room for whatever the first layer puts outside the footprint: brim, mouse ears,
+            // a per object skirt, support. get_instance_arrange_poly() works that allowance out from
+            // the same config arrange uses, so the spacing you get on drop and the spacing you get
+            // from arrange agree instead of the first one having to be redone by the second.
+            // Must be the full config, as every other caller of get_instance_arrange_poly passes.
+            // Plater's own config is a short list of keys and does not carry support_type, which
+            // that function reads without checking, so handing it the short one crashes on import.
+            const double        adhesion = get_instance_arrange_poly(
+                                               instance, wxGetApp().preset_bundle->full_config()).brim_width;
+            const Vec2f         step(float(size.x() + 2.0 * adhesion + 1.0),
+                                     float(size.y() + 2.0 * adhesion + 1.0));
+            const Vec2f         seed(float(bv.max.x() - 5.0 - 0.5 * step.x()),
+                                     float(0.5 * (bv.min.y() + bv.max.y())));
+            const Vec2f         cell = wxGetApp().plater()->canvas3D()->get_nearest_empty_cell(seed, step);
+            instance->set_offset(Vec3d(cell.x(), cell.y(), offset(2)));
+            continue;
+        }
         Vec3d displacement;
         if (plate_empty)
             displacement = {start_point(0), start_point(1), offset(2)};
@@ -16192,7 +16226,16 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
 
     // Orca: the use_3mf printer option makes us send a .gcode.3mf to the printer
     const auto* use_3mf_opt = physical_printer_config->option<ConfigOptionBool>("use_3mf");
-    const bool  use_3mf     = use_3mf_opt != nullptr && use_3mf_opt->value;
+    bool        use_3mf     = use_3mf_opt != nullptr && use_3mf_opt->value;
+
+    // Moonraker/Klipper prints plain g-code via SDCARD_PRINT_FILE and cannot
+    // open a .gcode.3mf container ("Unable to open file"), so a 3mf upload to a
+    // Moonraker host uploads fine but never prints. Force plain g-code for
+    // Moonraker regardless of the use_3mf option. (The Reforge Creator 5 Pro
+    // uses a Moonraker host; stock FlashForge hosts are left untouched.)
+    const auto* host_type_opt = physical_printer_config->option<ConfigOptionEnum<PrintHostType>>("host_type");
+    if (host_type_opt != nullptr && host_type_opt->value == htMoonraker)
+        use_3mf = false;
 
     upload_job.upload_data.use_3mf = use_3mf;
     // Orca: the concrete plate to export/send (PLATE_CURRENT_IDX resolves to the current plate).

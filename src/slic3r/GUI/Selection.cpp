@@ -13,6 +13,7 @@
 
 #include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #if ENABLE_ENHANCED_PRINT_VOLUME_FIT
 #include "libslic3r/BuildVolume.hpp"
@@ -3311,15 +3312,44 @@ void Selection::paste_objects_from_clipboard()
         bool  in_current  = plate->intersects(bbox);
         auto  start_point = in_current ? bbox.center() : plate->get_build_volume().center();
         auto  start_offset = in_current ? src_object->instances.front()->get_offset() : plate->get_build_volume().center();
+        // The cell a copy is dropped into has to be bigger than the object's own footprint, or the
+        // copy overlaps whatever the first layer of its neighbour puts outside that footprint: brim,
+        // mouse ears, a per object skirt, support. get_instance_arrange_poly() works that allowance
+        // out from the same config arrange uses, so a clone lands where arrange would have put it
+        // instead of needing an arrange afterwards to pull it out of its neighbour.
+        // Full config, as every other caller passes: Plater's own config omits support_type, which
+        // get_instance_arrange_poly reads without checking.
+        const double clone_adhesion = get_instance_arrange_poly(
+            src_object->instances.front(), wxGetApp().preset_bundle->full_config()).brim_width;
+        const Vec2f clone_step(float(bbox.size()(0) + 2.0 * clone_adhesion + 1.0),
+                               float(bbox.size()(1) + 2.0 * clone_adhesion + 1.0));
+
+        // Kobra: towerless Creator 5 Pro. Clone (ctrl K) comes through here, not through the loader,
+        // so it needs the same dock-side treatment: begin the free cell search at the right hand edge
+        // rather than at the original object's own position, and copies then step leftwards along the
+        // docks. The seed clears the edge by 5 mm plus half a cell so the first copy cannot hang off
+        // the plate. It is deliberately a separate variable from start_point: point_offset below is
+        // the vector from the hull centre to the instance origin, so start_point has to keep meaning
+        // where the source actually is or every copy would be displaced by the difference.
+        Vec3d seed_point = start_point;
+        // opt_bool() would dereference a null option on a preset saved before this one existed.
+        const ConfigOptionBool *anchor_opt = wxGetApp().preset_bundle->prints.get_edited_preset()
+                                                 .config.option<ConfigOptionBool>("anchor_right_middle");
+        if (anchor_opt != nullptr && anchor_opt->value) {
+            const BoundingBoxf3 bv = plate->get_build_volume();
+            seed_point = Vec3d(bv.max.x() - 5.0 - 0.5 * clone_step.x(),
+                               0.5 * (bv.min.y() + bv.max.y()),
+                               start_point.z());
+        }
         if (shift_all(0) != 0 || shift_all(1) != 0) {
             // BBS: if multiple objects are selected, move them as a whole after copy
-            if (i == 0) empty_cell_all = wxGetApp().plater()->canvas3D()->get_nearest_empty_cell({start_point(0), start_point(1)}, {bbox.size()(0)+1,bbox.size()(1)+1});
+            if (i == 0) empty_cell_all = wxGetApp().plater()->canvas3D()->get_nearest_empty_cell({seed_point(0), seed_point(1)}, clone_step);
             auto instance_shift = src_object->instances.front()->get_offset() - src_objects[0]->instances.front()->get_offset();
             displacement        = {shift_all.x() + empty_cell_all.x() + instance_shift.x(), shift_all.y() + empty_cell_all.y() + instance_shift.y(), start_offset(2)};
         } else {
             // BBS: if only one object is copied, find an empty cell to put it
             auto point_offset = start_offset - start_point;
-            auto empty_cell   = wxGetApp().plater()->canvas3D()->get_nearest_empty_cell({start_point(0), start_point(1)}, {bbox.size()(0)+1, bbox.size()(1)+1});
+            auto empty_cell   = wxGetApp().plater()->canvas3D()->get_nearest_empty_cell({seed_point(0), seed_point(1)}, clone_step);
             displacement      = {empty_cell.x() + point_offset.x(), empty_cell.y() + point_offset.y(), start_offset(2)};
         }
 

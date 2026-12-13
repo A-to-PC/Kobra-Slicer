@@ -775,6 +775,17 @@ arrangement::ArrangeParams init_arrange_params(Plater *p)
     params.allow_rotations                     = settings.enable_rotation;
     params.nozzle_height                       = print_config.nozzle_height.value;
     params.align_center                        = print_config.best_object_pos.value;
+    // Kobra: towerless Creator 5 Pro. The heads dock along the whole right side of the plate, so the
+    // packed pile belongs against that side rather than in the middle. align_center is a fraction of
+    // the bed, and the nester treats it as a target rather than an instruction: if the pile will not
+    // fit with its centre there, the final align step projects it onto the nearest position that does
+    // fit (see nfpplacer.hpp). So naming the right edge slides everything as far right as it legally
+    // sits and then stops. No margin is guessed at here -- brim, skirt and the extruder clearance
+    // radius are already folded into the clearance_radius and object_skirt_offset set just above.
+    // This is the only place arrange parameters are built, so it covers the toolbar button, the
+    // per-plate button and the clone dialog's arrange box alike.
+    if (print_config.anchor_right_middle.value)
+        params.align_center = Vec2d(1.0, 0.5);
     params.allow_multi_materials_on_same_plate = settings.allow_multi_materials_on_same_plate;
     params.avoid_extrusion_cali_region         = settings.avoid_extrusion_cali_region;
     params.is_seq_print                        = settings.is_seq_print;

@@ -1,5 +1,117 @@
 # Kobra Slicer — Release Notes
 
+## v1.3.0 - 13/12/2026
+
+Auto arrange that leaves room for the brim, a long standing fix to layer ordering with a prime
+tower, and tool changes without a tower at all on the Creator 5 Pro.
+
+> ### Why this release exists
+>
+> This started as work for one machine, which is mine. On a printer with independent extruders
+> that never flush, a prime tower is pure waste: it exists only to park the prime volume somewhere
+> safe. Take the tower away, put the prime straight into the object instead, and keep the work on
+> the dock side of the plate, and the waste goes entirely while the travel gets shorter.
+> That is the whole reason any of it was built, and it is why every part of it is driven from the
+> Creator 5 Pro profile and does nothing on any other machine.
+>
+> The two changes that matter to everybody else were not planned at all. The arrange spacing and
+> the prime tower ordering fix both turned up while chasing the first thing, and both were too
+> obviously wrong to leave alone once seen. They are the reason this is a release rather than a
+> personal build.
+>
+> That is how this whole thing has been built from the start: for one person's needs first, and
+> shared because nobody sharing their fixes is how kit ends up closed and dear. If something that
+> everybody complains about gets fixed properly once along the way, so much the better.
+
+### Fixed
+
+**Auto arrange now leaves room for the brim, the ears, the skirt and the support.** Every printer,
+every profile.
+
+If you have ever arranged a full plate, had every object placed and fitting, then hit slice and
+been told things collide or sit off the plate, this is why. Arrange was never reading your brim
+settings. The gap it reserved around each object was a flat 1 mm, or 6 mm with normal support and
+24 mm with tree support, no matter what the brim was set to. A 5 mm brim therefore overlapped its
+neighbour by 4 mm, and mouse ears, which reach a full brim width out from the corner they sit on,
+did the same. The same allowance governs the distance to the edge of the plate, so objects were
+also being packed too near the edge for their own brim to fit.
+
+The allowance is now worked out from the settings in force: the brim object gap plus the brim
+width for any brim type that prints something, plus a per object skirt's distance and loops, with
+the support figures kept as a floor rather than replacing the lot. The object distance you set is
+a floor as well, not a substitute. Naming any spacing at all used to throw the whole allowance
+away, brim and support base alike, and use your spacing figure on its own.
+
+Import and clone size their drop positions from the same number, so where an object lands matches
+what arrange would have done instead of needing an arrange to undo it.
+
+You will usually end up fitting more on a plate, not less. Arrange may place fewer objects than
+its old number, but that old number never printed, and what you actually did with it was pull
+objects off and shuffle the rest apart by hand with a margin you guessed at. The packer working
+to the correct figure beats hand spacing every time, because it is counting the space rather than
+judging it by eye, and a guess has to be generous to be safe.
+
+It also gives you back the hour. Nudging objects around a plate by eye, re-slicing, being told it
+still will not go, and finishing up deciding you should have printed a few less and been done with
+it, is not a job the machine should be handing you in the first place.
+
+The allowance is calculated rather than padded, so no plate space goes begging. A 5 mm brim with
+the default 0.1 mm gap reserves 5.1 mm per object, which is 10.2 mm between footprints, and two
+sets of mouse ears reaching toward each other across that gap land just short of touching.
+
+**Layer order with a prime tower was anchored at the wrong place.** Every printer, any multi
+material print with the tower on.
+
+Each layer's object order is meant to be chained around the tower so the layer finishes next to
+it, ready for the next change. The tower position was being handed to that calculation in
+millimetres, but the type it goes into holds scaled integers at a million units to the millimetre.
+A tower at x 199.682 arrived as 0.0002 mm, which is the front left corner of the plate.
+
+Every layer was therefore ordered to finish nearest the front left corner instead of nearest the
+tower. Measured on a four up plate, layers were ending 191.3 mm away from a tower sitting over on
+the right. It has been wrong for as long as the code has been there, and it costs travel on every
+layer of every multi colour print.
+
+### Added
+
+**Towerless tool changes, Creator 5 Pro.** The heads dock along the whole right side of the plate,
+so the right middle sits next to a dock whichever head is coming or going. The nine `@FF C5`
+process profiles now ship with the prime tower off and a new Process setting, **Print beside the
+docks**, turned on. It sits directly under Enable prime tower in Process, Multimaterial, because
+the two are alternatives. Leave it off on any other machine. Nothing else docks along an edge
+like this.
+
+Three things happen when it is on.
+
+Objects land beside the docks. Import one and it drops against the right hand edge rather than
+the middle of the plate, and further objects step leftwards from there. Clone with ctrl K and the
+copies do the same. Auto arrange packs the whole plate hard against that side.
+
+A prime goes in on arrival at the object. Exactly what the park retraction pulled out is put back
+as the last thing before the first bead, after the travel and after the drop to layer height, so
+the pressure is in the nozzle where the print begins rather than anywhere on the way to it. A new
+printer setting, **Toolchange prime length**, is on the Extruder retraction page and is only live
+with the prime tower off. It ships at 0, which puts back exactly what the park retraction pulled
+out. On the Creator 5 Pro it was proven clean on a four colour plate at **2.75 mm on all four
+heads** with the 3 mm park, a Random seam and the PLA @ C5 Pro filament profiles, so start there.
+Raise it a little on a head that oozes more while parked; too much shows as a dot at the start of
+the first bead, because filament pushed in past the void has nowhere else to go.
+
+Each layer opens beside the docks. The colour whose objects sit nearest the dock side prints
+first, and the layer works outwards from there. A filament sequence you set by hand still wins.
+
+Expect one more tool change per layer than before. Ordering a layer by position means the colour
+that closes one layer is never the one that opens the next, so the carry over that flush based
+ordering got for free is given up. Whether the shorter travel is worth more than the extra change
+depends on how far apart your objects are, which is why the setting is yours to turn off.
+
+A fourth part was built and then dropped. Parking the end of every layer beside the docks as well
+was measured on a four up plate at 11m 25s across 907 layers and could never have saved anything:
+the travel from where a layer finished to the dock is paid either way, and only about one tool
+change per plate starts a layer at all.
+
+Profiles will want recalibrating for towerless printing.
+
 ## v1.2.3 - 11/12/2026
 
 Blended regions slice correctly again, and a mix can use three filaments.
@@ -186,8 +298,9 @@ anything here may be dropped if it turns out not to work.
 
 | | |
 |---|---|
+| Towerless tool changes, Creator 5 Pro only | The docks run the whole right side of the plate, so the right middle sits next to a dock whichever head is coming or going. Two parts: objects align and auto space to the right middle on import, and a post park prime puts back exactly what was retracted to park. A third part, parking the end of every layer there as well, was built and then dropped: measured on a four up plate it cost 11m 25s across 907 layers and could never have saved anything, because the travel from where a layer finished to the dock is paid either way and only about one tool change per plate starts a layer at all. The prime only happens when the prime tower is off, so with the tower on nothing changes. The extruders are independent and nothing is ever flushed, so the tower exists only to park the prime volume somewhere safe; once the prime goes into the object itself the tower has no job left. This is driven from the C5 Pro printer profile, never a global default: no other machine docks along an edge like this and no other profile may change behaviour. Profiles then need recalibrating for towerless printing. |
+| Bring your own profiles across | Tick one box in the installer and the first run offers to copy the presets you tuned yourself out of any other Orca-based slicer already on the machine. The other slicers are detected by their folder layout rather than a list of names, so forks nobody has thought of are found too, and nothing in them is touched or changed. A preset needing a profile this slicer does not ship is skipped instead of landing broken, and one of your own is never overwritten. |
 | Infill density painter | Paint a region to print at a different infill density, the same way layer height is painted now. |
-| Fixed layer start and end at the tool change position | Every layer begins and ends where the head docks, so there is no travel to the dock at a tool change. On a print with hundreds of changes that adds up. |
 | Colour-aware seam hiding | Put the seam where the colour already changes, so the start mark lands on a boundary instead of in the middle of a face. |
 | Region reordering within a layer | Print regions that use the same head together, so there are fewer tool changes per layer. |
 | Per-head calibration from a printed chart | Each hotend flows slightly differently. Read a printed chart and write the per-head corrections into the profile instead of dialling them in by hand. |
@@ -208,9 +321,12 @@ change second, because debugging both at once is how you lose a week.
   support type Orca resolves it to organic. **Tree Slim, Tree Strong and Tree Hybrid all work**,
   as do normal non-tree supports.
 
-- **Finer layers cannot be used with a prime tower.** A prime tower requires every object on a
-  plate to share one layer height profile. This no longer arises on the C5, where the tower is
-  now off by default.
+- **A prime tower requires every object on the plate to share one layer height profile.**
+  The check compares objects against each other, so a single painted object never trips it:
+  the first test print sliced with the tower still enabled. With two or more objects, paint
+  them identically or turn the tower off. On the Creator 5 and C5 Pro it is off by default
+  in any case. Note this is separate from Orca's **adaptive layer height** setting, which
+  does block the tower outright.
 
 - **The swatch is slightly optimistic about lightness when you halve the layers.** At 0.1 mm a
   white layer is thin enough to see the black beneath it, so some light passes through instead

@@ -43,6 +43,7 @@
 #include <boost/beast/core/detail/base64.hpp>
 
 #include <wx/stdpaths.h>
+#include <wx/choicdlg.h>
 #include <wx/imagpng.h>
 #include <wx/display.h>
 #include <wx/menu.h>
@@ -2506,6 +2507,181 @@ void GUI_App::copy_older_config()
     preset_bundle->copy_files(m_older_data_dir_path);
 }
 
+// Kobra Slicer: first-run import of user presets from another Orca-derived slicer.
+//
+// Why this exists: every Orca fork keeps its own data directory, so somebody coming across from
+// Anycubic Slicer Next or plain OrcaSlicer arrives with none of the presets they tuned themselves.
+// The printers and the stock filaments ship with us, so the only thing genuinely missing is their
+// own calibration work -- flow ratio, pressure advance, max volumetric speed, retraction -- and
+// having to retype those by hand is the main reason people stay where they are.
+//
+// Detection is by STRUCTURE, not by a list of names. Every Orca fork stores user presets as
+//     <AppData>/<fork>/user/<id>/{filament,machine,process}/*.json
+// so any sibling of our own data directory that holds user/default/filament is a candidate. A
+// hardcoded list of forks would need editing every time somebody forks Orca again, and would
+// silently miss the ones we guessed the folder name of wrongly. Run blind on the development
+// machine this found AnycubicSlicerNext, SlicerNextK3MEdition and OrcaSlicer with no list at all.
+//
+// A preset is a diff against a parent, so one whose parent we do not ship cannot be resolved and
+// would only surface as a load error on the next start. Those are skipped, which is what keeps a
+// Creality or Elegoo user from ending up with a tree full of broken entries. An incoming preset
+// never overwrites one of the user's own: on any name or filename collision we skip and say so.
+//
+// Nothing in the other slicer is touched -- this only ever reads.
+void GUI_App::import_foreign_presets_on_first_run()
+{
+    // Asked once, ever. Set even when nothing is found or the user declines, so startup does not
+    // keep paying for the directory scan or nagging about a choice already made.
+    if (app_config->get("foreign_presets_imported") == "1")
+        return;
+
+    // The installer drops this beside the exe only when the box was ticked. The copy deliberately
+    // happens here rather than in the installer: that runs elevated and per-machine, where
+    // {userappdata} points at whichever account authorised UAC and freshly created folders can end
+    // up admin-owned. Doing it in the app means it runs as the real user with the right ACLs.
+    const boost::filesystem::path marker =
+        boost::filesystem::path(into_u8(wxStandardPaths::Get().GetExecutablePath())).parent_path()
+        / "first-run-import.ini";
+    if (! boost::filesystem::exists(marker))
+        return;
+
+    const boost::filesystem::path our_data_dir = boost::filesystem::path(Slic3r::data_dir());
+    const boost::filesystem::path container    = our_data_dir.parent_path();
+
+    static const char *subdirs[] = { PRESET_FILAMENT_NAME, PRESET_PRINT_NAME, PRESET_PRINTER_NAME };
+
+    struct Candidate {
+        std::string                                                 name;   // folder name, shown to the user
+        std::vector<std::pair<boost::filesystem::path, std::string>> files;  // file, and which subdir it came from
+    };
+    std::vector<Candidate> found;
+
+    boost::system::error_code ec;
+    for (boost::filesystem::directory_iterator it(container, ec), end; it != end && ! ec; it.increment(ec)) {
+        if (! boost::filesystem::is_directory(it->path(), ec))
+            continue;
+        boost::system::error_code same_ec;
+        if (boost::filesystem::equivalent(it->path(), our_data_dir, same_ec) && ! same_ec)
+            continue;
+        const boost::filesystem::path user_dir = it->path() / PRESET_USER_DIR / DEFAULT_USER_FOLDER_NAME;
+        if (! boost::filesystem::is_directory(user_dir / PRESET_FILAMENT_NAME, ec))
+            continue;
+
+        Candidate cand;
+        cand.name = it->path().filename().string();
+        for (const char *sub : subdirs) {
+            boost::system::error_code sub_ec;
+            for (boost::filesystem::directory_iterator f(user_dir / sub, sub_ec), fend; f != fend && ! sub_ec; f.increment(sub_ec))
+                if (boost::filesystem::is_regular_file(f->path(), sub_ec) && f->path().extension() == ".json")
+                    cand.files.emplace_back(f->path(), sub);
+        }
+        if (! cand.files.empty())
+            found.push_back(std::move(cand));
+    }
+
+    if (found.empty()) {
+        app_config->set("foreign_presets_imported", "1");
+        app_config->save();
+        return;
+    }
+
+    wxArrayString labels;
+    for (const Candidate &cand : found)
+        labels.Add(wxString::Format("%s  (%d presets)", from_u8(cand.name), (int) cand.files.size()));
+
+    wxMultiChoiceDialog dlg(nullptr,
+        _L("These other slicers on this computer have presets you saved yourself. Tick the ones to "
+           "copy across.\n\nAnything needing a printer or filament profile Kobra Slicer does not "
+           "ship is skipped, and a preset of yours is never overwritten. Where two of these hold a "
+           "preset of the same name, the one higher in this list wins. The other slicers are only "
+           "read from, never changed."),
+        _L("Import your profiles"), labels);
+    wxArrayInt preselect;
+    for (size_t i = 0; i < found.size(); ++ i)
+        preselect.Add((int) i);
+    dlg.SetSelections(preselect);
+
+    if (dlg.ShowModal() != wxID_OK) {
+        app_config->set("foreign_presets_imported", "1");
+        app_config->save();
+        return;
+    }
+
+    size_t copied = 0, skipped_parent = 0, skipped_clash = 0;
+    for (int idx : dlg.GetSelections()) {
+        if (idx < 0 || (size_t) idx >= found.size())
+            continue;
+        for (const auto &entry : found[idx].files) {
+            const boost::filesystem::path &src = entry.first;
+            const std::string             &sub = entry.second;
+
+            std::string inherits, preset_name = src.stem().string();
+            try {
+                boost::nowide::ifstream in(src.string());
+                nlohmann::json          j;
+                in >> j;
+                if (j.contains("inherits") && j["inherits"].is_string())
+                    inherits = j["inherits"].get<std::string>();
+                if (j.contains("name") && j["name"].is_string())
+                    preset_name = j["name"].get<std::string>();
+            } catch (...) {
+                ++ skipped_parent;   // unreadable or not a preset at all
+                continue;
+            }
+
+            const PresetCollection *collection =
+                  sub == PRESET_FILAMENT_NAME ? &preset_bundle->filaments
+                : sub == PRESET_PRINT_NAME    ? &preset_bundle->prints
+                                              : static_cast<const PresetCollection *>(&preset_bundle->printers);
+
+            // Parent must be one we ship, or the preset can never resolve.
+            if (! inherits.empty() && collection->find_preset(inherits) == nullptr) {
+                ++ skipped_parent;
+                continue;
+            }
+            // Never clobber the user's own work, by file or by preset name.
+            const boost::filesystem::path dst =
+                our_data_dir / PRESET_USER_DIR / DEFAULT_USER_FOLDER_NAME / sub / src.filename();
+            if (boost::filesystem::exists(dst) || collection->find_preset(preset_name) != nullptr) {
+                ++ skipped_clash;
+                continue;
+            }
+
+            boost::system::error_code copy_ec;
+            boost::filesystem::create_directories(dst.parent_path(), copy_ec);
+            boost::filesystem::copy_file(src, dst, copy_ec);
+            if (copy_ec) {
+                BOOST_LOG_TRIVIAL(error) << "preset import: " << src.string() << " -> " << copy_ec.message();
+                ++ skipped_clash;
+            } else {
+                ++ copied;
+            }
+        }
+    }
+
+    if (copied > 0) {
+        // Pick the new files up now so they are present in this session rather than after a restart.
+        try {
+            preset_bundle->load_user_presets(DEFAULT_USER_FOLDER_NAME, ForwardCompatibilitySubstitutionRule::Enable);
+        } catch (const std::exception &ex) {
+            BOOST_LOG_TRIVIAL(error) << "preset import: reloading user presets failed: " << ex.what();
+        }
+    }
+
+    app_config->set("foreign_presets_imported", "1");
+    app_config->save();
+
+    wxString summary = wxString::Format(_L("Copied %d presets."), (int) copied);
+    if (skipped_parent > 0)
+        summary += "\n" + wxString::Format(_L("Skipped %d that need a profile Kobra Slicer does not ship."),
+                                           (int) skipped_parent);
+    if (skipped_clash > 0)
+        summary += "\n" + wxString::Format(_L("Skipped %d that already exist here."), (int) skipped_clash);
+    summary += "\n\n" + _L("Check your own calibration values before printing.");
+
+    MessageDialog(nullptr, summary, _L("Import your profiles"), wxICON_INFORMATION | wxOK).ShowModal();
+}
+
 std::string GUI_App::get_bbl_client_version()
 {
     if (BBLNetworkPlugin::instance().get_get_my_token() == nullptr) {
@@ -3076,6 +3252,20 @@ bool GUI_App::on_init_inner()
             show_error(nullptr, ex.what());
         }
     //}
+
+    // Kobra Slicer: offer to bring the user's own presets across from another Orca-derived slicer.
+    // Placed here because load_presets() has just populated the system presets, which is what lets
+    // us reject an incoming preset whose parent we do not ship, and because the main window is not
+    // built yet, so presets added now need no UI refresh. The splash screen is always on top, so a
+    // modal dialog raised underneath it would be invisible -- hide it for the duration.
+    if (is_editor()) {
+        const bool splash_was_up = scrn != nullptr;
+        if (splash_was_up)
+            scrn->Hide();
+        import_foreign_presets_on_first_run();
+        if (splash_was_up && scrn)
+            scrn->Show();
+    }
 
 #ifdef WIN32
     register_win32_device_notification_event();

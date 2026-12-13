@@ -770,6 +770,10 @@ private:
     bool            wait_for_network_idle(int timeout_ms);
     bool            check_older_app_config(Semver current_version, bool backup);
     void            copy_older_config();
+    // Kobra Slicer: first-run offer to copy the user's own presets across from another
+    // Orca-derived slicer installed on this machine. Does nothing unless the installer's
+    // "import profiles" box was ticked, and runs at most once.
+    void            import_foreign_presets_on_first_run();
     void            window_pos_save(wxTopLevelWindow* window, const std::string &name);
     bool            window_pos_restore(wxTopLevelWindow* window, const std::string &name, bool default_maximized = false);
     void            window_pos_sanitize(wxTopLevelWindow* window);

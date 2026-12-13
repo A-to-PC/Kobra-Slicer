@@ -1329,8 +1329,36 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
     if (!m_layer_tools.empty())
         first_layer_filaments = m_layer_tools[0].extruders;
 
+    // Kobra: towerless Creator 5 Pro. Work out, per filament, how close its nearest object sits to
+    // the docks along the right hand edge. With the tower off the flush matrix below is a constant
+    // (every colour pair costs the same prime_volume), so the reordering has no real signal to work
+    // from and its choice of which colour opens a layer is arbitrary. This gives it one.
+    std::vector<double> filament_dock_dist(number_of_extruders, std::numeric_limits<double>::max());
+    const bool dock_order = print_config->anchor_right_middle.value
+                            && !print_config->enable_prime_tower.value
+                            && !print_config->printable_area.values.empty()
+                            && m_print != nullptr;
+    if (dock_order) {
+        const BoundingBoxf bed(print_config->printable_area.values);
+        const Vec2d        anchor(bed.max.x(), 0.5 * (bed.min.y() + bed.max.y()));
+        for (const PrintObject *po : m_print->objects()) {
+            if (po == nullptr || po->instances().empty())
+                continue;
+            double nearest = std::numeric_limits<double>::max();
+            for (const PrintInstance &pi : po->instances()) {
+                const BoundingBoxf3 bb = pi.get_bounding_box();
+                const Vec2d centre(0.5 * (bb.min.x() + bb.max.x()), 0.5 * (bb.min.y() + bb.max.y()));
+                nearest = std::min(nearest, (centre - anchor).norm());
+            }
+            // object_extruders() is zero based, same as layer_filaments below.
+            for (unsigned int e : po->object_extruders())
+                if (e < filament_dock_dist.size())
+                    filament_dock_dist[e] = std::min(filament_dock_dist[e], nearest);
+        }
+    }
+
     // other_layers_seq: the layer_idx and extruder_idx are base on 1
-    auto get_custom_seq = [&other_layers_seqs, &reorder_first_layer, &first_layer_filaments](int layer_idx, std::vector<int>& out_seq) -> bool {
+    auto get_custom_seq = [&](int layer_idx, std::vector<int>& out_seq) -> bool {
         if (!reorder_first_layer && layer_idx == 0) {
             out_seq.resize(first_layer_filaments.size());
             std::transform(first_layer_filaments.begin(), first_layer_filaments.end(), out_seq.begin(), [](auto item) {return item + 1; });
@@ -1342,6 +1370,26 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
                 out_seq = other_layers_seq.second;
                 return true;
             }
+        }
+        // Kobra: towerless Creator 5 Pro. Open each layer with the colour whose objects sit nearest
+        // the docks and work outwards from there. Placed last so a sequence the user set by hand
+        // still wins. Note this costs a tool change per layer: with the order fixed, the colour that
+        // closes a layer is never the one that opens the next, so the carry over the flush
+        // reordering gets for free is given up.
+        if (dock_order && layer_idx >= 0 && layer_idx < int(layer_filaments.size())) {
+            std::vector<unsigned int> seq = layer_filaments[layer_idx];
+            if (seq.empty())
+                return false;
+            std::stable_sort(seq.begin(), seq.end(), [&](unsigned int a, unsigned int b) {
+                const double da = a < filament_dock_dist.size() ? filament_dock_dist[a] : std::numeric_limits<double>::max();
+                const double db = b < filament_dock_dist.size() ? filament_dock_dist[b] : std::numeric_limits<double>::max();
+                return da < db;
+            });
+            out_seq.clear();
+            out_seq.reserve(seq.size());
+            for (unsigned int e : seq)
+                out_seq.push_back(int(e) + 1); // this callback speaks 1 based filament numbers
+            return true;
         }
         return false;
         };

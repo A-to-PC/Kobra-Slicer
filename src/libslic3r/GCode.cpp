@@ -2886,7 +2886,23 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         // In non-sequential print, the printing extruders may have been modified by the extruder switches stored in Model::custom_gcode_per_print_z.
         // Therefore initialize the printing extruders from there.
         this->set_extruders(tool_ordering.all_extruders());
-        print_object_instances_ordering = 
+        // Kobra: towerless Creator 5 Pro. Chain the plate order ONCE, anchored beside the docks, and
+        // let every layer follow it. One order for the whole print is worth more than a per-layer
+        // optimum: each object keeps the same slot in the sequence, so the gap between finishing it
+        // on one layer and starting it on the next is a constant single circuit. Re-deciding the
+        // order per layer lets that gap swing between nearly nothing and two circuits for the same
+        // object, which is a thermal difference the print shows and nothing in the model explains.
+        // It also means the per-layer, per-filament re-chaining further down is skipped outright.
+        const bool anchor_right_plate = print.config().anchor_right_middle
+                                        && !print.config().enable_prime_tower
+                                        && !print.config().printable_area.values.empty();
+        if (anchor_right_plate) {
+            const BoundingBoxf bed(print.config().printable_area.values);
+            const Point        anchor = Point::new_scale(bed.max.x() - 5.0,
+                                                         0.5 * (bed.min.y() + bed.max.y()));
+            print_object_instances_ordering = chain_print_object_instances(print.objects().vector(), &anchor);
+        } else
+        print_object_instances_ordering =
             // By default, order object instances using a nearest neighbor search.
             print.config().print_order == PrintOrder::Default ? chain_print_object_instances(print)
             // Otherwise same order as the object list
@@ -3236,6 +3252,14 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     //BBS: gcode writer doesn't know where the real position of extruder is after inserting custom gcode
     m_writer.set_current_position_clear(false);
     m_start_gcode_filament = GCodeProcessor::get_gcode_last_filament(machine_start_gcode);
+    // Kobra: the start gcode leaves one head purged and ready, so that head must not be
+    // primed again on its first use. Record it here rather than reading
+    // m_start_gcode_filament later, because set_extruder() clears that back to -1 the
+    // first time it runs.
+    if (m_start_gcode_filament >= 0) {
+        m_filaments_primed.insert(unsigned(m_start_gcode_filament));
+        m_start_gcode_purged_filament = m_start_gcode_filament;
+    }
 
     // BBL-only: calling init_extruder() here would silently mark the writer's current
     // filament as already set, so the real set_extruder() toolchange call below (where a
@@ -5358,7 +5382,32 @@ LayerResult GCode::process_layer(
             if (objects_by_extruder_it == by_extruder.end()) continue;
 
             int   plate_idx = print.get_plate_index();
-            Point wt_pos(print.config().wipe_tower_x.get_at(plate_idx), print.config().wipe_tower_y.get_at(plate_idx));
+            // Kobra fix: Point holds SCALED coordinates (1 mm = 1/SCALING_FACTOR = 1e6 units), so
+            // feeding it raw millimetres made this the bed origin rather than the tower. A tower at
+            // x 199.682 became 199 scaled units, which is 0.0002 mm -- the front left corner, out by
+            // a factor of a million. Since the ordering below chains from this point and then
+            // reverses it, every layer was being ordered to FINISH at whichever object sits nearest
+            // the front left corner, instead of finishing next to the tower as intended. Measured on
+            // a four up plate the layer ended 191.3 mm from the right hand docks when the tower was
+            // at 199.682, 208.571, already over on the right. Point::new_scale is the conversion
+            // every other site uses.
+            Point wt_pos = Point::new_scale(print.config().wipe_tower_x.get_at(plate_idx),
+                                            print.config().wipe_tower_y.get_at(plate_idx));
+
+            // Kobra: towerless Creator 5 Pro. With no tower to return to, the point worth ordering
+            // around is the right middle of the bed, next to the docks, not where a tower would have
+            // stood. Anchoring here and skipping the reverse below makes each colour's run of objects
+            // START beside the docks -- which is exactly where the head is standing the instant after
+            // a pickup and a post park prime, so the first move after a change is the short one.
+            // Only when the tower is off and only on a profile that asks for it: with the tower on,
+            // the tower is the right thing to order around and nothing here changes.
+            const bool anchor_right = print.config().anchor_right_middle
+                                      && !print.config().enable_prime_tower
+                                      && !print.config().printable_area.values.empty();
+            if (anchor_right) {
+                const BoundingBoxf bed(print.config().printable_area.values);
+                wt_pos = Point::new_scale(bed.max.x() - 5.0, 0.5 * (bed.min.y() + bed.max.y()));
+            }
 
             std::vector<GCode::ObjectByExtruder> &objects_by_extruder = objects_by_extruder_it->second;
             std::vector<const PrintObject *>      print_objects;
@@ -5369,15 +5418,31 @@ LayerResult GCode::process_layer(
                 print_objects.push_back(print.get_object(obj_idx));
             }
 
-            std::vector<const PrintInstance *> new_ordering = chain_print_object_instances(print_objects, &wt_pos);
-            std::reverse(new_ordering.begin(), new_ordering.end());
+            // Kobra: with the dock-side plate order already chained once, follow it rather than
+            // re-deciding per layer and per filament. Skipping the chain here is also why slicing a
+            // tall multi-colour plate gets quicker: this ran once per filament per layer, which on a
+            // 900 layer four-colour plate is thousands of nearest-neighbour searches for an answer
+            // that never needed to change.
+            const bool follow_plate_order = anchor_right && ordering != nullptr && !ordering->empty();
+
+            std::vector<const PrintInstance *> new_ordering;
+            if (!follow_plate_order) {
+                new_ordering = chain_print_object_instances(print_objects, &wt_pos);
+                // chain_print_object_instances() returns nearest-to-anchor first. Reversing makes the
+                // run END at the anchor, which is right when the anchor is a tower you must visit.
+                // Towerless the anchor is the dock side and the run should BEGIN there instead.
+                if (!anchor_right)
+                    std::reverse(new_ordering.begin(), new_ordering.end());
+            }
 
             if (print.config().print_sequence == PrintSequence::ByObject) {
                 filament_to_print_instances[filament_id] = sort_print_object_instances(objects_by_extruder_it->second, layers, ordering, single_object_instance_idx);
             } else {
                 
                 // PrintSequence::ByLayer to use global ordering ( per object ordering ) if intra-layer order PrintOrder::AsObjectList is specified while keeping behaviour of PrintSequence::ByLayer
-                const std::vector<const PrintInstance*>* ordering_for_filament = (print.config().print_order == PrintOrder::AsObjectList && ordering != nullptr) ? ordering: &new_ordering;
+                const std::vector<const PrintInstance*>* ordering_for_filament =
+                    (follow_plate_order || (print.config().print_order == PrintOrder::AsObjectList && ordering != nullptr))
+                        ? ordering : &new_ordering;
                 filament_to_print_instances[filament_id] = sort_print_object_instances(objects_by_extruder_it->second, layers, ordering_for_filament, single_object_instance_idx);
             }
         }
@@ -5793,6 +5858,19 @@ LayerResult GCode::process_layer(
 
         gcode += insert_timelapse_gcode();
     }
+
+    // Kobra: there was an end of layer park at the right middle here, beside the docks, meant to
+    // shorten the tool change that starts a layer. It was measured on the four up multi colour
+    // plate and removed, because it cannot work. The travel from where a layer finished to the
+    // dock has to be paid either way; parking first only splits that one move into two, so there
+    // is no saving to collect, just relocation. On top of that only about one tool change per
+    // plate starts a layer at all -- 693 of 694 happen mid layer -- so the park bought nothing on
+    // the other 906 layers while still charging for the move. Measured cost on that plate was
+    // 18h 39m 36s with it against 18h 28m 11s without, 11m 25s over 907 layers.
+    //
+    // The useful half of the idea survives elsewhere: objects are dropped on the dock side (see
+    // anchor_right_middle in Plater.cpp), which shortens the travel that does cost time, the one
+    // between where one colour stopped and where the next starts.
 
     result.gcode = std::move(gcode);
     result.cooling_buffer_flush = object_layer || raft_layer || last_layer;
@@ -8302,6 +8380,60 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
         // Reset Adaptive PA processor last PA value
         m_pa_processor->resetPreviousPA(m_config.pressure_advance.get_at(new_filament_id));
     }
+    // Kobra: post park prime, only when the prime tower is off.
+    //
+    // With a tower the deretract lands in the tower. Without one Orca leaves the filament
+    // retracted through the travel and pushes the whole lot back in as a single stationary
+    // move at the destination, immediately before the first bead. That is the right place
+    // for it, and an earlier version of this code was wrong to move it.
+    //
+    // What that version did was unretract here, over the dock, and then take the ordinary
+    // travel retraction straight back out, on the theory that the pressure would have the
+    // whole travel to settle. It does not settle, it leaves. unretract() at this point is a
+    // stationary extrusion at whatever spot the previous tool finished wiping, so the dose
+    // leaves the nozzle as a blob on the plate; retract() then pulls back only
+    // retract_length, and the head arrives at the part with a melt zone no fuller than
+    // before. On a four up plate that showed up as a blob at each pickup point and a
+    // starved first inner wall, identical whether the dose was set to 3 mm or to 12 mm,
+    // because every one of them was being thrown away before the travel.
+    //
+    // So emit nothing here. Record what the melt zone is short by in the writer's retracted
+    // state and let the unretract the extrusion path already emits - after the travel, after
+    // the Z drop, immediately before the first extrusion move - put it in at the part.
+    //
+    // Two independent per-extruder knobs feed the object-side prime:
+    //   park  = retract_length_toolchange -- the dock pull (anti-stringing). On a normal
+    //           pickup the writer still carries this head's park retraction from its last
+    //           dock, so the object restores exactly that; on a head's FIRST use it was
+    //           parked before the job began, this print never retracted it, so the writer
+    //           reads 0 and we fall back to the configured park. Either way the restore
+    //           equals the pull, so raising park for a stringy head never starves the part.
+    //   topup = toolchange_prime_length -- EXTRA filament pushed on top of the restore, to
+    //           replace ooze lost from the melt zone while parked. Default 0 == a balanced
+    //           park restore and nothing more (identical to the old default behaviour).
+    //   A printer that does not retract to park and sets no topup emits nothing.
+    //
+    // The head the machine start gcode purged is the one exception. It reaches its first
+    // pickup already full, so giving it a dose puts the lot on the end of the purge line.
+    // That has to be tested separately from first_use_of_filament, which is already false
+    // for this head because m_filaments_primed was seeded with it.
+    const bool first_use_of_filament = m_filaments_primed.insert(new_filament_id).second;
+    bool purged_by_start_gcode = false;
+    if (m_start_gcode_purged_filament >= 0 && unsigned(m_start_gcode_purged_filament) == new_filament_id) {
+        purged_by_start_gcode = true;
+        m_start_gcode_purged_filament = -1; // its first pickup only; later ones prime normally
+    }
+
+    if (!purged_by_start_gcode && !m_config.enable_prime_tower && m_writer.filament() != nullptr) {
+        const double park    = m_config.retract_length_toolchange.get_at(new_filament_id);
+        const double topup   = m_config.toolchange_prime_length.get_at(new_filament_id);
+        const double restore = first_use_of_filament ? park : m_writer.filament()->retracted();
+        if (restore > 0.)
+            m_writer.filament()->set_retracted(restore, topup);
+        else if (topup > 0.)
+            m_writer.filament()->set_retracted(topup, 0.); // no park to restore: top-up alone
+    }
+
     //Orca: tool changer or IDEX's firmware may change Z position, so we set it to unknown/undefined
     m_last_pos_defined = false;
 

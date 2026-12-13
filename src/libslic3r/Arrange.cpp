@@ -98,7 +98,9 @@ void update_arrange_params(ArrangeParams& params, const DynamicPrintConfig* prin
 }
 
 void update_selected_items_inflation(ArrangePolygons& selected, const DynamicPrintConfig* print_cfg, ArrangeParams& params) {
-    // do not inflate brim_width. Objects are allowed to have overlapped brim.
+    // Objects used to be allowed to have overlapping brim. They are not any more: a brim, a set of
+    // mouse ears or a per object skirt is real plastic on the plate and two of them in the same
+    // place is a collision, not a saving. ap.brim_width carries that whole first layer allowance.
     Points      bedpts = get_shrink_bedpts(print_cfg, params);
     BoundingBox bedbb = Polygon(bedpts).bounding_box();
     // set obj distance for auto seq_print
@@ -119,8 +121,13 @@ void update_selected_items_inflation(ArrangePolygons& selected, const DynamicPri
         // 1. if user input a distance, use it
         // 2. if there is an object with tree support, all objects use the max tree branch radius (brim_max=branch diameter)
         // 3. otherwise, use each object's own brim width
-        ap.inflation = params.min_obj_distance != 0 ? params.min_obj_distance / 2 :
-            plate_has_tree_support ? scaled(brim_max / 2) : scaled(ap.brim_width);
+        // The object distance the user asks for is a floor, not a replacement. Before, naming any
+        // distance at all threw the adhesion allowance away entirely, so a 5 mm brim inside a 2 mm
+        // spacing overlapped its neighbour by 3 mm and mouse ears did the same from the corners.
+        // Take whichever is larger: a gap has to clear both what the user asked for and what the
+        // first layer actually puts on the plate.
+        const coord_t adhesion = plate_has_tree_support ? scaled(brim_max / 2) : scaled(ap.brim_width);
+        ap.inflation = std::max(params.min_obj_distance / 2, adhesion);
         BoundingBox apbb = ap.poly.contour.bounding_box();
         auto        diffx = bedbb.size().x() - apbb.size().x() - 5;
         auto        diffy = bedbb.size().y() - apbb.size().y() - 5;
@@ -148,7 +155,10 @@ void update_unselected_items_inflation(ArrangePolygons& unselected, const Dynami
     // 以前我们认为还需要膨胀clearance_radius/2，这其实是不需要的，因为这些区域并不会真的摆放物体，
     // 其他物体的膨胀轮廓是可以跟它们重叠的。
     std::for_each(unselected.begin(), unselected.end(),
-        [&](auto& ap) { ap.inflation = !ap.is_virt_object ? (params.min_obj_distance == 0 ? scaled(ap.brim_width) : params.min_obj_distance / 2)
+        // Same rule as for the selected items: the requested distance is a floor, not a substitute
+        // for the first layer allowance. An object already sitting on the plate has a brim too, and
+        // a newly arranged neighbour must not be packed into it.
+        [&](auto& ap) { ap.inflation = !ap.is_virt_object ? std::max(params.min_obj_distance / 2, scaled(ap.brim_width))
         : (ap.is_extrusion_cali_object ? 0 : scale_(exclusion_gap)); });
 }
 

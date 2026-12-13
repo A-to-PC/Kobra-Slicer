@@ -651,6 +651,14 @@ private:
     coordf_t m_nominal_z;
     bool m_need_change_layer_lift_z = false;
     int m_start_gcode_filament = -1;
+    // Kobra: filaments whose melt zone is known to be full, either because the machine
+    // start gcode purged them or because a tool change in this print has primed them.
+    // Seeded with the start gcode's filament so that one is never primed twice.
+    std::set<unsigned int> m_filaments_primed;
+    // Kobra: the filament the machine start gcode left loaded and purged, kept separately
+    // from the set above because it has to be recognised on its own first pickup and only
+    // then. Cleared to -1 once that pickup has been seen.
+    int m_start_gcode_purged_filament = -1;
     std::string m_filament_instances_code;
 
     std::set<unsigned int>                  m_initial_layer_extruders;

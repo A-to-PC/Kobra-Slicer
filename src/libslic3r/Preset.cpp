@@ -1144,6 +1144,10 @@ static std::vector<std::string> s_Preset_print_options{
     "xy_hole_compensation",
     "resolution",
     "enable_prime_tower",
+    // Kobra: this list is what a process preset is actually allowed to hold. An option missing from
+    // it is silently dropped when the preset is loaded, so the value in the profile never reaches
+    // the slicer and any GUI lookup of it dereferences a null option.
+    "anchor_right_middle",
     "prime_tower_enable_framework",
     "prime_tower_width",
     "prime_tower_brim_width",

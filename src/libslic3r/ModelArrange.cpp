@@ -163,21 +163,68 @@ ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::
     // get brim width
     auto obj = instance->get_object();
 
+    // Despite its name this value is the whole first layer allowance: how far anything printed for
+    // this object reaches outside its own footprint. Arrange inflates each object by it, so it has
+    // to cover every such thing, not just one of them.
+    //
+    // It used to be a flat 1 mm, or 6/24 mm when support was on, and never once looked at the brim
+    // settings. A 5 mm brim therefore overlapped its neighbour by 4 mm, and mouse ears, which reach
+    // a full brim width out from the corners they sit on, overlapped by the same. That is why
+    // objects arranged with a wide brim came out touching.
     ap.brim_width = 1.0;
-    // For by-layer printing, need to shrink bed a little, so the support won't go outside bed.
+
+    // Brim. The outward reach is the gap the brim is held off the object plus the brim itself.
+    // Every brim type that prints anything measures outward by brim_width: ears are discs of that
+    // radius placed on the corners, so they reach exactly as far as a plain outer brim does.
+    auto brim_type_ptr = obj->get_config_value<ConfigOptionEnum<BrimType>>(config, "brim_type");
+    if (brim_type_ptr != nullptr && brim_type_ptr->value != btNoBrim) {
+        double brim_reach = 0.;
+        auto   brim_width_ptr = obj->get_config_value<ConfigOptionFloat>(config, "brim_width");
+        if (brim_width_ptr != nullptr)
+            brim_reach = brim_width_ptr->value;
+        auto brim_gap_ptr = obj->get_config_value<ConfigOptionFloat>(config, "brim_object_gap");
+        if (brim_gap_ptr != nullptr)
+            brim_reach += brim_gap_ptr->value;
+        ap.brim_width = std::max(ap.brim_width, brim_reach);
+    }
+
+    // Per object skirt. A skirt drawn around the whole plate does not come between two objects, but
+    // a per object one does: it is a loop round each of them, so it has to fit in the gap as well.
+    if (config.has("skirt_loops") && config.opt_int("skirt_loops") > 0 &&
+        (!config.has("skirt_type") || config.opt_enum<SkirtType>("skirt_type") == stPerObject)) {
+        double skirt_reach = 0.;
+        if (config.has("skirt_distance"))
+            skirt_reach += config.opt_float("skirt_distance");
+        if (config.has("initial_layer_line_width") && config.has("nozzle_diameter")) {
+            const auto *nd = config.option<ConfigOptionFloats>("nozzle_diameter");
+            double max_nozzle = (nd != nullptr && !nd->values.empty())
+                                    ? *std::max_element(nd->values.begin(), nd->values.end()) : 0.4;
+            skirt_reach += config.get_abs_value("initial_layer_line_width", max_nozzle)
+                           * config.opt_int("skirt_loops");
+        }
+        // A per object skirt is drawn outside the brim, so the two add up rather than overlap.
+        ap.brim_width += skirt_reach;
+    }
+
+    // Support. For by-layer printing, need to shrink bed a little, so the support won't go outside bed.
     // We set it to 5mm because that's how much a normal support will grow by default.
     // normal support 5mm, other support 22mm, no support 0mm
     auto supp_type_ptr = obj->get_config_value<ConfigOptionBool>(config, "enable_support");
     auto support_type_ptr = obj->get_config_value<ConfigOptionEnum<SupportType>>(config, "support_type");
-    auto support_type = support_type_ptr->value;
-    auto enable_support = supp_type_ptr->getBool();
-    int support_int = support_type_ptr->getInt();
+    // get_config_value returns null for a key the config does not carry. Both of these used to be
+    // read straight through, which is fine for the full config every caller is meant to pass and an
+    // access violation for any shorter one. Treating absent as "no support" costs nothing, and the
+    // crash it prevents is the whole application going down on import.
+    if (support_type_ptr != nullptr && supp_type_ptr != nullptr) {
+        auto support_type = support_type_ptr->value;
+        auto enable_support = supp_type_ptr->getBool();
 
-    if (enable_support && (support_type == stNormalAuto || support_type == stNormal))
-        ap.brim_width = 6.0;
-    else if (enable_support) {
-        ap.brim_width = 24.0; // 2*MAX_BRANCH_RADIUS_FIRST_LAYER
-        ap.has_tree_support = true;
+        if (enable_support && (support_type == stNormalAuto || support_type == stNormal))
+            ap.brim_width = std::max(ap.brim_width, 6.0);
+        else if (enable_support) {
+            ap.brim_width = std::max(ap.brim_width, 24.0); // 2*MAX_BRANCH_RADIUS_FIRST_LAYER
+            ap.has_tree_support = true;
+        }
     }
 
     auto size = obj->instance_convex_hull_bounding_box(instance).size();

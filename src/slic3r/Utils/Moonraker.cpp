@@ -153,7 +153,12 @@ bool Moonraker::get_storage(wxArrayString &storage_path, wxArrayString &storage_
             for (const auto &child : *result_node) {
                 const std::string &root = child.second.get<std::string>("name", "");
                 const std::string &perms = child.second.get<std::string>("permissions", "");
-                if (root.empty() || perms.find('w') == std::string::npos)
+                //ORCA/Reforge: only "gcodes" is a printable destination — config, logs and
+                //      timelapse are never valid job targets. Offering them let a job be sent to
+                //      the wrong root (where it uploads but never prints). Restrict the picker to
+                //      "gcodes" so uploads go to g-code as standard with no wrong-folder choice;
+                //      upload() already defaults to "gcodes" regardless.
+                if (root.empty() || perms.find('w') == std::string::npos || root != "gcodes")
                     continue;
                 storage_path.Add(wxString::FromUTF8(root));
                 storage_name.Add(wxString::FromUTF8(root));
