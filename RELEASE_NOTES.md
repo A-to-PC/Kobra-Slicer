@@ -112,6 +112,28 @@ change per plate starts a layer at all.
 
 Profiles will want recalibrating for towerless printing.
 
+### Also in this release
+
+**Bring your presets with you.** The Windows installer offers "Import my own profiles from
+another slicer on this computer". Tick it and on first run Kobra Slicer finds the user presets
+you made in any other Orca-family slicer on the machine (OrcaSlicer, Anycubic Slicer Next, and
+the like - detected by how they store presets, not by a name list), and copies in your own
+calibration work: flow ratio, pressure advance, retraction, temperatures. Nothing in the other
+slicer is touched, nothing of yours is overwritten on a name clash, and a preset whose parent
+profile we do not ship is skipped rather than imported broken. Asked once, ever.
+
+**Uploads can no longer land in the wrong folder.** Sending a job to a Klipper/Moonraker printer
+used to offer every writable folder the printer had - config, logs, timelapse - and a job sent
+to any of them uploads fine and then never prints. The destination picker now offers only the
+printer's G-code folder, which is the only one that prints. Found on the Creator 5 Pro on
+Reforge, applies to every Moonraker printer. The same machines' profiles also upload plain
+G-code now instead of a compressed 3MF the printer's home screen cannot list.
+
+**The Creator 5 Pro lowers its bed at the end of a print.** The end G-code in all three C5 Pro
+machine profiles drops the bed to Z180 after the park - low enough to get a hand under the
+plate and lift it out, while staying at the height a manual purge can still clear. It had
+briefly been full travel (Z256), which left no room for a hand and sat too low to purge.
+
 ## v1.2.3 - 11/12/2026
 
 Blended regions slice correctly again, and a mix can use three filaments.
