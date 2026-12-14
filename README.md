@@ -289,8 +289,8 @@ Note the app inside the DMG is still called **OrcaSlicer**, not Kobra Slicer. Th
 Download the AppImage for your architecture, make it executable, and run it:
 
 ```sh
-chmod +x KobraSlicer_Linux_x86_64_V1.2.3.AppImage
-./KobraSlicer_Linux_x86_64_V1.2.3.AppImage
+chmod +x KobraSlicer_Linux_x86_64_V1.3.0.AppImage
+./KobraSlicer_Linux_x86_64_V1.3.0.AppImage
 ```
 
 Use the `aarch64` file instead on ARM machines. If it will not start, install FUSE (`sudo apt install libfuse2` on Ubuntu), which AppImages need and recent distributions no longer ship by default.
