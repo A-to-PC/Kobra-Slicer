@@ -178,6 +178,10 @@ enum SupportMaterialPattern {
 
 enum SupportMaterialStyle {
     smsDefault, smsGrid, smsSnug, smsTreeOrganic, smsTreeSlim, smsTreeStrong, smsTreeHybrid,
+    // New values must be appended at the tail: GUI style filters index
+    // enum_values/enum_labels by the raw enum int (Tab.cpp), and the
+    // serialization keys map must stay order-identical with this enum.
+    smsMangrove,
 };
 
 enum LongRectrationLevel
