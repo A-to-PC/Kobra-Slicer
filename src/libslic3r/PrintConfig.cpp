@@ -6443,8 +6443,8 @@ void PrintConfigDef::init_fff_params()
                      "For tree support, slim and organic style will merge branches more aggressively and save "
                      "a lot of material (default organic), while hybrid style will create similar structure to normal support "
                      "under large flat overhangs.\n"
-                     "Mangrove Tree grows thin unmerged trunks with a dense branch canopy, "
-                     "using far less material than other tree styles.");
+                     "Mangrove Tree grows many thin trunks with a dense branch canopy, "
+                     "designed to slip between narrow gaps and release cleanly from the part.");
     def->enum_keys_map = &ConfigOptionEnum<SupportMaterialStyle>::get_enum_values();
     def->enum_values.push_back("default");
     def->enum_values.push_back("grid");

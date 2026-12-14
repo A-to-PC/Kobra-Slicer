@@ -223,6 +223,20 @@ or the interior grid stays at tree_strong density at default settings.
 
 Behavior: mangrove = tree_strong semantics (no node merging) + trunk radius scaled to 1/3 + contact-point spread halved. No new config keys. Zero behavior change for every other style (option-gated per AGENTS.md:50-57).
 
+**First GUI A/B (14 Dec night, mushroom torture plate — 10x10x25 pillar under
+a 40x40x5 slab, 0.12mm, C5 Pro ReForge 0.4):** Mangrove support 7.36 g +
+1.02 g interface, 2.43 m, total print 52m29s. Tree Strong on the identical
+plate: 5.84 g + 1.19 g interface, 1.93 m, 43m25s. On a broad flat overhang
+Mangrove costs ~19% MORE support material and ~21% more time: many thin
+trunks are nearly all perimeter (effectively solid), while a fat Tree Strong
+branch is mostly sparse interior. The material win is NOT a Stage 0 property
+on slab geometry — it comes on tall/narrow supports (the Airless-ball case),
+and later from Stage 2 no-wrap and Stage 1 roots replacing bulk. Tooltip was
+reworded the same night to claim gap access + clean release, not material.
+Open tuning question for Jason: whether the halved contact spread should
+apply only near the perimeter/canopy rather than across the whole interior
+grid of a big flat region.
+
 **Hard invariant: append at the enum tail everywhere.** GUI filter code indexes `def->enum_values[i]`/`enum_labels[i]` by raw enum int (Tab.cpp:2854-2857 **[verified]**); the string map, enum_values and enum_labels must stay order-identical with the enum.
 
 Exact touch list:
