@@ -32,12 +32,16 @@ static double total_base_area(const PrintObject *object)
     return total;
 }
 
-static size_t total_base_island_count(const PrintObject *object)
+// Feet planted at the bed: island count of the lowest support layer that has
+// any base area. Cross-layer island sums measure fragmentation x layer count
+// (two clean trunks over 80 layers read as 160), so consolidation must be
+// judged where the trunks land.
+static size_t bed_island_count(const PrintObject *object)
 {
-    size_t count = 0;
     for (const SupportLayer *layer : object->support_layers())
-        count += layer->base_areas.size();
-    return count;
+        if (!layer->base_areas.empty())
+            return layer->base_areas.size();
+    return 0;
 }
 
 TEST_CASE("TreeSupport: mangrove enum value and serialization key", "[TreeSupport][Config]")
@@ -81,16 +85,19 @@ TEST_CASE("TreeSupport: legacy tree styles still generate supports", "[TreeSuppo
     }
 }
 
-TEST_CASE("TreeSupport: mangrove generates thin trunks", "[TreeSupport]")
+TEST_CASE("TreeSupport: mangrove is a thinner tree_slim", "[TreeSupport]")
 {
-    Slic3r::Print strong;
-    Slic3r::Test::init_and_process_print({TestMesh::overhang}, strong, {
+    // Mangrove shares tree_slim's movement and merge rules; the only
+    // difference is the 1/3 base radius. Same geometry therefore must
+    // produce strictly thinner members and less total base cross-section.
+    Slic3r::Print slim;
+    Slic3r::Test::init_and_process_print({TestMesh::overhang}, slim, {
         { "enable_support", 1 },
         { "support_type",   "tree(auto)" },
-        { "support_style",  "tree_strong" }
+        { "support_style",  "tree_slim" }
     });
-    const PrintObject *strong_object = strong.objects().front();
-    REQUIRE(!strong_object->support_layers().empty());
+    const PrintObject *slim_object = slim.objects().front();
+    REQUIRE(!slim_object->support_layers().empty());
 
     Slic3r::Print mangrove;
     Slic3r::Test::init_and_process_print({TestMesh::overhang}, mangrove, {
@@ -105,36 +112,38 @@ TEST_CASE("TreeSupport: mangrove generates thin trunks", "[TreeSupport]")
     // from the canopy: the first support layer at or above 1mm print_z, so
     // the sample sits in the trunk region however the layer stack is planned.
     // Radius growth down the trunk is additive and shared between styles
-    // (calc_branch_radius), so raw areas converge with height and merged
-    // bands blur them further; comparing equivalent radii (sqrt of area)
-    // keeps the bound meaningful in both regimes. Base radii differ 3x;
-    // after shared additive growth the equivalent-radius ratio on a short
-    // test mesh stays well under 0.5 (measured ~0.37 band regime).
+    // (calc_branch_radius), so equivalent radii (sqrt of area) compare the
+    // base-radius difference without the raw-area blur of merged bands.
     auto layer_at_z = [](const PrintObject *object) -> const SupportLayer * {
         for (const SupportLayer *layer : object->support_layers())
             if (layer->print_z >= 1.0 && !layer->base_areas.empty())
                 return layer;
         return nullptr;
     };
-    const SupportLayer *strong_mid   = layer_at_z(strong_object);
+    const SupportLayer *slim_mid     = layer_at_z(slim_object);
     const SupportLayer *mangrove_mid = layer_at_z(mangrove_object);
-    REQUIRE(strong_mid != nullptr);
+    REQUIRE(slim_mid != nullptr);
     REQUIRE(mangrove_mid != nullptr);
 
-    const double strong_largest   = largest_base_area(strong_mid);
+    const double slim_largest     = largest_base_area(slim_mid);
     const double mangrove_largest = largest_base_area(mangrove_mid);
-    REQUIRE(strong_largest > 0.);
+    REQUIRE(slim_largest > 0.);
     REQUIRE(mangrove_largest > 0.);
-    INFO("equivalent-radius ratio mangrove/strong = " << std::sqrt(mangrove_largest / strong_largest));
-    REQUIRE(std::sqrt(mangrove_largest) < 0.5 * std::sqrt(strong_largest));
+    INFO("equivalent-radius ratio mangrove/slim = " << std::sqrt(mangrove_largest / slim_largest));
+    REQUIRE(std::sqrt(mangrove_largest) < std::sqrt(slim_largest));
 
-    // Material claim: thinner trunks beat denser seeding, total support
-    // cross-section shrinks overall.
-    REQUIRE(total_base_area(mangrove_object) < total_base_area(strong_object));
+    REQUIRE(total_base_area(mangrove_object) < total_base_area(slim_object));
 }
 
-TEST_CASE("TreeSupport: mangrove seeds contacts at least as densely as tree_strong", "[TreeSupport]")
+TEST_CASE("TreeSupport: mangrove consolidates instead of carpeting", "[TreeSupport]")
 {
+    // The 15 Dec retune: mangrove converges branch tips into few thin trunks
+    // (slim-style movement from the first layer below the contact) instead of
+    // dropping one column per contact. Against tree_strong - whose movement
+    // rules resist convergence - mangrove must never produce MORE distinct
+    // base islands, and with 1/3 radius on top its bed cross-section must be
+    // far smaller. This is the regression test for the Airless-ball carpet
+    // failure (99g of support under a 51g model).
     Slic3r::Print strong;
     Slic3r::Test::init_and_process_print({TestMesh::overhang}, strong, {
         { "enable_support", 1 },
@@ -149,14 +158,11 @@ TEST_CASE("TreeSupport: mangrove seeds contacts at least as densely as tree_stro
         { "support_style",  "mangrove" }
     });
 
-    // Mangrove's seeding step is exactly half of tree_strong's in every
-    // config regime (point_spread and the bridge-length floor both halve),
-    // giving ~4x interior grid candidates and 2x edge contacts. Node merging
-    // still runs for both styles, but it cannot collapse a 4x-denser seeding
-    // below parity on this mesh, so strictly more distinct base islands is
-    // the behavior this change exists to produce.
-    const size_t strong_islands   = total_base_island_count(strong.objects().front());
-    const size_t mangrove_islands = total_base_island_count(mangrove.objects().front());
-    INFO("base islands: mangrove=" << mangrove_islands << " strong=" << strong_islands);
-    REQUIRE(mangrove_islands > strong_islands);
+    const size_t strong_feet   = bed_island_count(strong.objects().front());
+    const size_t mangrove_feet = bed_island_count(mangrove.objects().front());
+    INFO("bed feet: mangrove=" << mangrove_feet << " strong=" << strong_feet);
+    REQUIRE(mangrove_feet > 0);
+    REQUIRE(mangrove_feet <= strong_feet);
+
+    REQUIRE(total_base_area(mangrove.objects().front()) < total_base_area(strong.objects().front()));
 }

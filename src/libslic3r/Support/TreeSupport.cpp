@@ -646,13 +646,13 @@ TreeSupport::TreeSupport(PrintObject& object, const SlicingParameters &slicing_p
     if(support_pattern == smpLightning)
         m_support_params.base_fill_pattern = ipLightning;
     diameter_angle_scale_factor              = std::clamp<double>(m_object_config->tree_support_branch_diameter_angle * M_PI / 180., 0., 0.5 * M_PI - EPSILON);
-    is_slim                                  = is_tree_slim(support_type, m_support_params.support_style);
-    // Mangrove rides the strong-tree movement rules: is_strong restricts how
-    // far nodes drag toward neighbours (unweighted directions, clamped moves),
-    // favouring straighter separate trunks. It does NOT suppress the merge
-    // pass itself - that runs for every style.
-    is_strong = is_tree(support_type) &&
-        (m_support_params.support_style == smsTreeStrong || m_support_params.support_style == smsMangrove);
+    // Mangrove rides the slim-tree rules: nodes may converge from the first
+    // layer below the contact (DO_NOT_MOVER_UNDER_MM = 0) with distance-
+    // weighted drift toward neighbours, so many branch tips consolidate into
+    // a few thin trunks instead of each contact dropping its own column.
+    is_slim = is_tree_slim(support_type, m_support_params.support_style) ||
+        (is_tree(support_type) && m_support_params.support_style == smsMangrove);
+    is_strong = is_tree(support_type) && m_support_params.support_style == smsTreeStrong;
     base_radius                              = std::max(MIN_BRANCH_RADIUS, m_object_config->tree_support_branch_diameter.value / 2);
     if (m_support_params.support_style == smsMangrove)
         // Thin mangrove trunk: 1/3 of the configured branch radius. Supports carry
@@ -3412,11 +3412,7 @@ std::vector<LayerHeightData> TreeSupport::plan_layer_heights()
 void TreeSupport::generate_contact_points()
 {
     const PrintObjectConfig &config = m_object->config();
-    coordf_t point_spread = scale_(config.tree_support_branch_distance.value);
-    if (m_support_params.support_style == smsMangrove)
-        // Denser contact seeding: thin unmerged branches blanket the overhang
-        // with more, finer contacts instead of fewer thick ones.
-        point_spread /= 2;
+    const coordf_t point_spread = scale_(config.tree_support_branch_distance.value);
     const coordf_t max_bridge_length = scale_(config.max_bridge_length.value);
     coord_t    radius_scaled         = scale_(base_radius);
     bool       on_buildplate_only    = m_object_config->support_on_build_plate_only.value;
@@ -3433,11 +3429,7 @@ void TreeSupport::generate_contact_points()
         bounding_box_size(0) * sin_angle + bounding_box_size(1) * cos_angle) / 2;
 
     std::vector<Point> grid_points;
-    // Mangrove halves point_spread above; the bridge-length floor must halve
-    // with it or it clamps the step back to tree_strong's at default settings,
-    // leaving the interior grid no denser.
-    const coordf_t bridge_step_floor = max_bridge_length / (m_support_params.support_style == smsMangrove ? 4 : 2);
-    coordf_t sample_step = std::max(point_spread, bridge_step_floor);
+    coordf_t sample_step = std::max(point_spread, max_bridge_length / 2);
     for (auto x = -rotated_dims(0); x < rotated_dims(0); x += sample_step) {
         for (auto y = -rotated_dims(1); y < rotated_dims(1); y += sample_step) {
             Point pt(x, y);

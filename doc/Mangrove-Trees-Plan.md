@@ -221,7 +221,24 @@ step has a bridge-length floor (`sample_step = max(point_spread,
 max_bridge_length/2)`, line ~3434) that must halve along with point_spread
 or the interior grid stays at tree_strong density at default settings.
 
-Behavior: mangrove = tree_strong semantics (no node merging) + trunk radius scaled to 1/3 + contact-point spread halved. No new config keys. Zero behavior change for every other style (option-gated per AGENTS.md:50-57).
+Behavior **(retuned 15 Dec, see below)**: mangrove = tree_slim semantics
+(aggressive convergence: distance-weighted drift toward neighbours, nodes may
+move from the first layer below the contact, slim tip profile) + trunk radius
+scaled to 1/3. No new config keys. Zero behavior change for every other style
+(option-gated per AGENTS.md:50-57).
+
+**RETUNE (15 Dec morning, after the first Airless-ball field slice):** the
+original Stage 0 proxy (strong-tree movement + halved contact spread) carpet-
+bombed the ball - 99g of support under a 51g model, bed covered, sphere
+interior filled, 18h48m. Cause: doubled contacts on every downward lattice
+face x no lateral convergence = one column per contact, thousands of columns.
+Jason's verdict: "totally opposite to what I wanted... this ball could get
+away with 2 trunks with multiple branches." Fix: mangrove moved from the
+strong path to the slim path (consolidation is the design's heart - many
+branches feeding few thin trunks) and the blanket density doubling was
+removed entirely. Canopy densification returns later as a canopy-zone-only
+feature (densify within a few mm below the surface), not a global grid knob.
+The old premise text below is kept as history.
 
 **First GUI A/B (14 Dec night, mushroom torture plate — 10x10x25 pillar under
 a 40x40x5 slab, 0.12mm, C5 Pro ReForge 0.4):** Mangrove support 7.36 g +
