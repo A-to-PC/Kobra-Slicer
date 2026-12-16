@@ -173,6 +173,12 @@ once this is posted publicly, including to Anycubic's own K3M Facebook page).
     instance during testing, not the real default.)
   - Detection: a short-timeout local HTTP probe to that URL before deciding whether to show
     the WebView or the "please install" message with a link.
+- **Creator 5 Pro upload-and-print pop-up — restore the stock per-job options, logged 15/12/2026,
+  deferred:** stock FlashForge's upload/print dialog for the C5 Pro presented a set of checkboxes
+  chosen at send time — timelapse, self-levelling (auto bed levelling), and the rest of them.
+  Kobra Slicer's send pop-up for this printer doesn't bring those up: they came up on stock, they
+  don't now. Add them back to the C5 Pro send dialog so a job can be configured the way stock
+  allowed. Not urgent — logged to do at a later date, not to be fixed opportunistically mid-work.
 - (add more here as they come in — expect requests to arrive quickly once this is public)
 
 ## Virtual mixed colours — 4 filaments into 10 or more, 04/12/2026 — SHIPPED in v1.2.0

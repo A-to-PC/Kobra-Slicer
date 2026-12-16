@@ -476,6 +476,18 @@ private:
 
     void smooth_nodes();
 
+    /*!
+     * \brief Mangrove: placement-first generator used in place of
+     * drop_nodes()+smooth_nodes() for smsMangrove. Places up to four trunk
+     * sites at the corners of the contact cloud on free bed space, routes a
+     * thin branch strut from every contact tip down-and-toward its nearest
+     * trunk at a printable climb, consolidates them into vertical trunks,
+     * and grows root struts from each trunk base on the side away from the
+     * model. Fills contact_nodes[] so draw_circles()/generate_toolpaths()
+     * run unmodified.
+     */
+    void generate_mangrove();
+
     /*! BBS: MusangKing: maximum layer height
      * \brief Optimize the generation of tree support by pre-planning the layer_heights
      *

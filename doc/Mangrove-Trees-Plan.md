@@ -240,6 +240,25 @@ removed entirely. Canopy densification returns later as a canopy-zone-only
 feature (densify within a few mm below the surface), not a global grid knob.
 The old premise text below is kept as history.
 
+**SPEC SHARPENED (15 Dec, Jason, after the second ball slice - support down
+99->62.6g but "still basically tree"):** the knob ceiling is reached; Stage 0's
+proxy can only make thickets because the engine is bottom-up (contacts drift
+and merge). The real target, stated on the ball: **"One trunk in each corner
+around the model, with 2 or 3 roots coming out from the back side, the
+non-model side, and then as it grows, branches coming out... the branches
+should start coming out from the base of the trunk to pick up the start of
+the curvature of the sphere, and then dart in through a gap to pick up the
+inside, but no more than one trunk in every corner."** No acacia dish on a
+sphere - the dish is geometry-dependent, not mandatory. This is placement-
+first architecture: (1) place K corner trunks on free space, hard cap; (2)
+route branch struts trunk->overhang patch through per-layer avoidance at a
+printable climb, approaching only from the trunk's own side (no-wrap as a
+structural property); (3) 2-3 roots per trunk on the non-model side; (4) all
+members are the one strut primitive, rendered through the existing per-layer
+machinery so interfaces/brims/toolpaths come free. Milestone 1: corner trunk
+placement + vertical trunks + routed branches on the OUTER curvature only.
+Milestone 2: gap-threading to interior contacts.
+
 **First GUI A/B (14 Dec night, mushroom torture plate — 10x10x25 pillar under
 a 40x40x5 slab, 0.12mm, C5 Pro ReForge 0.4):** Mangrove support 7.36 g +
 1.02 g interface, 2.43 m, total print 52m29s. Tree Strong on the identical

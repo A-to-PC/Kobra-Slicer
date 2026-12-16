@@ -1763,6 +1763,16 @@ void TreeSupport::generate()
 
     m_ts_data->layer_heights = plan_layer_heights();
 
+    if (m_support_params.support_style == smsMangrove) {
+        // Placement-first: corner trunks + routed branches + roots. Replaces
+        // the crowd simulation AND the smoothing pass - smooth_nodes ignores
+        // avoidance and would drag routed struts off their collision-checked
+        // paths.
+        profiler.stage_start(STAGE_DROP_DOWN_NODES);
+        m_object->print()->set_status(60, _u8L("Generating support"));
+        generate_mangrove();
+        profiler.stage_finish(STAGE_DROP_DOWN_NODES);
+    } else {
     //Drop nodes to lower layers.
     profiler.stage_start(STAGE_DROP_DOWN_NODES);
     m_object->print()->set_status(60, _u8L("Generating support"));
@@ -1770,6 +1780,7 @@ void TreeSupport::generate()
     profiler.stage_finish(STAGE_DROP_DOWN_NODES);
 
     smooth_nodes();// , tree_support_3d_config);
+    }
 
     //Generate support areas.
     profiler.stage_start(STAGE_DRAW_CIRCLES);
@@ -3256,6 +3267,239 @@ void TreeSupport::smooth_nodes()
             }
         }
     }
+}
+
+void TreeSupport::generate_mangrove()
+{
+    // Placement-first Mangrove generator. Spec (Jason, 15 Dec 2026): at most
+    // one trunk per corner of the contact cloud, branches routed from every
+    // contact tip down-and-toward their nearest trunk at a printable climb,
+    // 2-3 root struts per trunk splaying bedward on the side away from the
+    // model. Fills contact_nodes[] with the same per-node contract
+    // drop_nodes honours, so draw_circles()/generate_toolpaths() run
+    // unchanged. smooth_nodes is deliberately not run on these chains.
+    const PrintObjectConfig &config = m_object->config();
+    const coordf_t support_extrusion_width = m_support_params.support_extrusion_width;
+    const double   angle              = config.tree_support_branch_angle.value * M_PI / 180.;
+    const double   tan_angle          = tan(angle);
+    const bool     on_buildplate_only = config.support_on_build_plate_only.value;
+    const coordf_t radius_sample_resolution = m_ts_data->m_radius_sample_resolution;
+    // This static is normally assigned inside drop_nodes; the SupportNode
+    // constructor derives every child radius from it.
+    SupportNode::diameter_angle_scale_factor = diameter_angle_scale_factor;
+
+    std::vector<LayerHeightData> &layer_heights = m_ts_data->layer_heights;
+    if (layer_heights.empty() || contact_nodes.empty()) return;
+
+    // ---- collect the contact tips -----------------------------------------
+    struct Tip { SupportNode *node; size_t layer; };
+    std::vector<Tip>       tips;
+    std::set<SupportNode*> seen; // ePolygon tips are double-inserted upstream
+    BoundingBox            tip_bbox;
+    size_t                 top_tip_layer = 0;
+    for (size_t i = 0; i < contact_nodes.size(); ++i)
+        for (SupportNode *n : contact_nodes[i]) {
+            if (!seen.insert(n).second) continue;
+            tips.push_back({n, i});
+            tip_bbox.merge(n->position);
+            top_tip_layer = std::max(top_tip_layer, i);
+        }
+    if (tips.empty()) return;
+
+    // printable lateral step on a support layer, in mm (same cap as
+    // get_max_move_dist in drop_nodes: climb angle, bounded by one extrusion)
+    auto lateral_step_mm = [&](size_t layer) -> coordf_t {
+        return std::min(tan_angle * layer_heights[layer].height, support_extrusion_width);
+    };
+    // collision queries bucketed to 0.5mm radii (capped at 3mm: only young,
+    // thin members travel near the model) so the per-layer cache stays small
+    auto coll_radius = [&](const SupportNode *n) -> coordf_t {
+        double r = std::max((double)MIN_BRANCH_RADIUS, std::min((double)n->radius, 3.0));
+        return std::ceil(r * 2.) / 2.;
+    };
+
+    // ---- trunk sites: one per corner of the tip cloud, on free bed space ---
+    const coordf_t top_z   = layer_heights[top_tip_layer].print_z;
+    const coordf_t r_trunk = calc_radius(top_z);
+    std::vector<size_t> sample_layers;
+    {
+        size_t step = std::max<size_t>(1, top_tip_layer / 12);
+        for (size_t i = 0; i <= top_tip_layer; i += step)
+            sample_layers.push_back(layer_heights[i].obj_layer_nr);
+        sample_layers.push_back(layer_heights[top_tip_layer].obj_layer_nr);
+    }
+    auto trunk_site_blocked = [&](const Point &pt) -> bool {
+        if (!is_inside_ex(m_machine_border, pt)) return true;
+        for (size_t obj : sample_layers)
+            if (is_inside_ex(m_ts_data->get_collision(r_trunk, obj), pt)) return true;
+        return false;
+    };
+
+    const Point        centroid = tip_bbox.center();
+    std::vector<Point> sites;
+    {
+        const Point corners[4] = { tip_bbox.min, Point(tip_bbox.max.x(), tip_bbox.min.y()),
+                                   tip_bbox.max, Point(tip_bbox.min.x(), tip_bbox.max.y()) };
+        for (const Point &c : corners) {
+            Vec2d dir((double)(c.x() - centroid.x()), (double)(c.y() - centroid.y()));
+            double n = dir.norm();
+            if (n < 1.) dir = Vec2d(M_SQRT1_2, M_SQRT1_2); else dir /= n;
+            for (coordf_t push = r_trunk + 2.; push <= r_trunk + 40.; push += 2.) {
+                Point pt = c + Point(coord_t(scale_(push) * dir.x()), coord_t(scale_(push) * dir.y()));
+                if (!trunk_site_blocked(pt)) { sites.push_back(pt); break; }
+            }
+        }
+    }
+    if (sites.empty()) {
+        // No corner site fits on the bed: fall back to the classic generator
+        // rather than produce nothing.
+        BOOST_LOG_TRIVIAL(warning) << "mangrove: no trunk site fits on free bed space, falling back to classic tree dropping";
+        drop_nodes();
+        smooth_nodes();
+        return;
+    }
+
+    struct Trunk {
+        Point                     site;
+        int                       top_join_layer = -1;
+        SupportNode              *top_join_node  = nullptr;
+        std::vector<SupportNode*> nodes; // chain by support-layer index
+    };
+    std::vector<Trunk> trunks(sites.size());
+    for (size_t k = 0; k < sites.size(); ++k) trunks[k].site = sites[k];
+
+    auto nearest_trunk = [&](const Point &p) -> size_t {
+        size_t best = 0; double bd = std::numeric_limits<double>::max();
+        for (size_t k = 0; k < trunks.size(); ++k) {
+            double d = (trunks[k].site - p).cast<double>().norm();
+            if (d < bd) { bd = d; best = k; }
+        }
+        return best;
+    };
+
+    const coordf_t slack = radius_sample_resolution + EPSILON;
+
+    // ---- route every tip down-and-toward its trunk -------------------------
+    for (Tip &tip : tips) {
+        if (m_object->print()->canceled()) return;
+        if (tip.layer == 0) continue;
+        Trunk &trunk = trunks[nearest_trunk(tip.node->position)];
+
+        std::vector<std::pair<size_t, SupportNode*>> pending;
+        SupportNode *cur = tip.node;
+        size_t i = tip.layer;
+        bool reached_axis = false, on_model = false;
+        while (i > 0) {
+            const size_t   i_next   = i - 1;
+            const size_t   obj_next = layer_heights[i_next].obj_layer_nr;
+            const coordf_t step_mm  = lateral_step_mm(i_next);
+            const coordf_t step_sc  = scale_(step_mm);
+
+            Point  to_site = trunk.site - cur->position;
+            double dist    = to_site.cast<double>().norm();
+            Point  next_pos;
+            if (dist <= (double)step_sc)
+                next_pos = trunk.site;
+            else
+                next_pos = cur->position + Point(coord_t(to_site.x() * ((double)step_sc / dist)),
+                                                 coord_t(to_site.y() * ((double)step_sc / dist)));
+
+            const ExPolygons &coll = m_ts_data->get_collision(coll_radius(cur), obj_next);
+            if (is_inside_ex(coll, next_pos)) {
+                Point repaired = next_pos;
+                if (move_out_expolys(coll, repaired, slack, step_mm + slack) && !is_inside_ex(coll, repaired)) {
+                    next_pos = repaired;        // dodged a strand of the model
+                } else if (!is_inside_ex(coll, cur->position)) {
+                    next_pos = cur->position;   // blocked toward trunk: descend vertically this layer
+                } else {
+                    on_model = true;            // nowhere to go: the chain rests on the model here
+                    break;
+                }
+            }
+
+            const int roof = cur->support_roof_layers_below - (cur->distance_to_top > 0 ? 1 : 0);
+            SupportNode *child = create_node(next_pos, cur->distance_to_top + 1, (int)obj_next, roof, true, cur,
+                                             layer_heights[i_next].print_z, layer_heights[i_next].height);
+            if (child->type == ePolygon) child->type = eCircle; // struts, not slabs
+            if (child->radius <= 0) child->radius = calc_radius(child->dist_mm_to_top);
+            pending.emplace_back(i_next, child);
+            cur = child;
+            i   = i_next;
+            if (next_pos == trunk.site) { reached_axis = true; break; }
+        }
+
+        if (on_model && on_buildplate_only) {
+            // honour on-build-plate-only: the routed chain is discarded whole
+            // (orphans stay in the ownership pool but are never rendered)
+            tip.node->child = nullptr;
+            continue;
+        }
+        for (auto &pr : pending)
+            contact_nodes[pr.first].push_back(pr.second);
+        if (reached_axis && (int)i > trunk.top_join_layer) {
+            trunk.top_join_layer = (int)i;
+            trunk.top_join_node  = cur;
+        }
+    }
+
+    // ---- trunks: continue the highest joining chain straight down ----------
+    for (Trunk &trunk : trunks) {
+        if (trunk.top_join_layer <= 0 || trunk.top_join_node == nullptr) continue;
+        trunk.nodes.assign((size_t)trunk.top_join_layer + 1, nullptr);
+        trunk.nodes[trunk.top_join_layer] = trunk.top_join_node;
+        SupportNode *cur = trunk.top_join_node;
+        for (int i = trunk.top_join_layer - 1; i >= 0; --i) {
+            const size_t obj  = layer_heights[i].obj_layer_nr;
+            const int    roof = cur->support_roof_layers_below - (cur->distance_to_top > 0 ? 1 : 0);
+            SupportNode *child = create_node(trunk.site, cur->distance_to_top + 1, (int)obj, roof, true, cur,
+                                             layer_heights[i].print_z, layer_heights[i].height);
+            if (child->type == ePolygon) child->type = eCircle;
+            if (child->radius <= 0) child->radius = calc_radius(child->dist_mm_to_top);
+            contact_nodes[i].push_back(child);
+            trunk.nodes[i] = child;
+            cur = child;
+        }
+    }
+
+    // ---- roots: 2-3 struts from each trunk, splayed away from the model ----
+    for (Trunk &trunk : trunks) {
+        if (trunk.top_join_layer <= 0 || trunk.nodes.empty()) continue;
+        const coordf_t trunk_top_z = layer_heights[trunk.top_join_layer].print_z;
+        if (trunk_top_z < 10.) continue; // a short trunk earns no roots
+        const coordf_t attach_z = std::min(25., 0.5 * trunk_top_z);
+        size_t attach_layer = 0;
+        for (size_t i = 0; i <= (size_t)trunk.top_join_layer; ++i)
+            if (layer_heights[i].print_z <= attach_z) attach_layer = i;
+        if (attach_layer < 2 || trunk.nodes[attach_layer] == nullptr) continue;
+
+        Vec2d away((double)(trunk.site.x() - centroid.x()), (double)(trunk.site.y() - centroid.y()));
+        double n = away.norm();
+        if (n < 1.) continue;
+        away /= n;
+        const int n_roots = trunk_top_z > 60. ? 3 : 2;
+        for (int r = 0; r < n_roots; ++r) {
+            const double spread = (n_roots == 2) ? (r == 0 ? -0.6 : 0.6) : (r - 1) * 0.6; // ~±34 deg
+            const Vec2d dir(away.x() * cos(spread) - away.y() * sin(spread),
+                            away.x() * sin(spread) + away.y() * cos(spread));
+            SupportNode *cur = trunk.nodes[attach_layer];
+            for (int i = (int)attach_layer - 1; i >= 0; --i) {
+                const size_t   obj     = layer_heights[i].obj_layer_nr;
+                const coordf_t step_mm = lateral_step_mm(i);
+                Point next_pos = cur->position + Point(coord_t(scale_(step_mm) * dir.x()),
+                                                       coord_t(scale_(step_mm) * dir.y()));
+                if (!is_inside_ex(m_machine_border, next_pos))
+                    next_pos = cur->position; // bed edge: finish vertically
+                SupportNode *child = create_node(next_pos, cur->distance_to_top + 1, (int)obj, 0, true, cur,
+                                                 layer_heights[i].print_z, layer_heights[i].height);
+                if (child->type == ePolygon) child->type = eCircle;
+                if (child->radius <= 0) child->radius = calc_radius(child->dist_mm_to_top);
+                contact_nodes[i].push_back(child);
+                cur = child;
+            }
+        }
+    }
+
+    BOOST_LOG_TRIVIAL(info) << "mangrove: " << tips.size() << " tips routed to " << sites.size() << " trunk sites";
 }
 
 std::vector<LayerHeightData> TreeSupport::plan_layer_heights()
