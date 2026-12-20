@@ -1,3 +1,4 @@
+#include "Brim.hpp"
 #include "ClipperUtils.hpp"
 #include "EdgeGrid.hpp"
 #include "Layer.hpp"
@@ -256,8 +257,26 @@ bool compSecondMoment(const ExPolygons& expolys, double& smExpolysX, double& smE
 
     return true;
 }
+// Kobra Slicer: Auto brim width from what touches the bed. Orca's formula capped the brim at the
+// contact patch's own size and at 18 mm, so a part standing on a small dot got the least brim
+// exactly when it needed the most.
+double auto_brim_width_from_contact(double contact_radius, double height, double adhesion)
+{
+    // A part no taller than its contact patch is wide does not tip.
+    if (height <= 2. * contact_radius)
+        return 0.;
+    // Hold on the bed grows with the anchored radius cubed (bonded area times lever arm); the
+    // nozzle's sideways push acts at the part's height. Calibrated on a 34 mm sphere standing on a
+    // 5.3 mm contact: 7 mm of brim lifted, 20 mm held, and this gives 20 mm.
+    constexpr double k = 340.;
+    const double needed = std::cbrt(k * adhesion * height) - contact_radius;
+    if (needed < 3.)
+        return 0.;
+    return std::clamp(needed, 5., 40.);
+}
+
 //BBS: config brimwidth by group of volumes
-double configBrimWidthByVolumeGroups(double adhesion, double maxSpeed, const std::vector<ModelVolume*> modelVolumePtrs, const ExPolygons& expolys, double &groupHeight)
+double configBrimWidthByVolumeGroups(double adhesion, const std::vector<ModelVolume*> modelVolumePtrs, const ExPolygons& expolys, double &groupHeight)
 {
     // height of a group of volumes
     double height = 0;
@@ -276,33 +295,25 @@ double configBrimWidthByVolumeGroups(double adhesion, double maxSpeed, const std
     auto bbox_size = mergedBbx.size();
     height = bbox_size(2);
     groupHeight = height;
-    // second moment of the expolygons of the first layer of the volume group
+    return auto_brim_width_for_footprint(expolys, height, adhesion);
+}
+
+double auto_brim_width_for_footprint(const ExPolygons &footprint, double height, double adhesion)
+{
+    // second moment of the first layer footprint
     double Ixx = -1.e30, Iyy = -1.e30;
-    if (!expolys.empty()) {
-        if (!compSecondMoment(expolys, Ixx, Iyy))
-            Ixx = Iyy = -1.e30;
-    }
+    if (footprint.empty() || !compSecondMoment(footprint, Ixx, Iyy))
+        return 0.;
     Ixx = Ixx * SCALING_FACTOR * SCALING_FACTOR * SCALING_FACTOR * SCALING_FACTOR;
     Iyy = Iyy * SCALING_FACTOR * SCALING_FACTOR * SCALING_FACTOR * SCALING_FACTOR;
+    if (Ixx <= 0. || Iyy <= 0.)
+        return 0.;
 
-    // bounding box of the expolygons of the first layer of the volume
-    BoundingBox bbox2;
-    for (const auto& expoly : expolys)
-        bbox2.merge(get_extents(expoly.contour));
-    const double& bboxX = bbox2.size()(0);
-    const double& bboxY = bbox2.size()(1);
-    double thermalLength = sqrt(bboxX * bboxX + bboxY * bboxY) * SCALING_FACTOR;
-    double thermalLengthRef = Model::getThermalLength(modelVolumePtrs);
-
-    double height_to_area = std::max(height / Ixx * (bbox2.size()(1) * SCALING_FACTOR), height / Iyy * (bbox2.size()(0) * SCALING_FACTOR)) * height / 1920;
-    double brim_width = adhesion * std::min(std::min(std::max(height_to_area * maxSpeed, thermalLength * 8. / thermalLengthRef * std::min(height, 30.) / 30.), 18.), 1.5 * thermalLength);
-    // small brims are omitted
-    if (brim_width < 5 && brim_width < 1.5 * thermalLength)
-        brim_width = 0;
-    // large brims are omitted
-    if (brim_width > 18) brim_width = 18.;
-
-    return brim_width;
+    // Kobra Slicer: the contact as the radius of a disc that resists tipping as well as the
+    // footprint does along its weakest axis. A disc gives its own radius; a thin rail gives about
+    // its width; feet spread apart count as wide.
+    const double contact_radius = std::pow(4. * std::min(Ixx, Iyy) / PI, 0.25);
+    return auto_brim_width_from_contact(contact_radius, height, adhesion);
 }
 
 // Generate ears
@@ -451,11 +462,13 @@ static ExPolygons outer_inner_brim_area(const Print& print,
             const float        scaled_flow_width = print.brim_flow().scaled_spacing();
             const float        scaled_additional_brim_width = scale_(floor(5 / flowWidth / 2) * flowWidth * 2);
             const float        scaled_half_min_adh_length = scale_(1.1);
-            bool               has_brim_auto = object->config().brim_type == btAutoBrim;
+            // Kobra Slicer: Sphere/Ball support always brings the auto brim, its bigger brim (Jason, 20/12/2026).
+            const bool         sphere_ball = object->config().enable_support.value && object->config().support_type.value == stSphere;
+            bool               has_brim_auto = object->config().brim_type == btAutoBrim || sphere_ball;
             const bool         use_auto_brim_ears = object->config().brim_type == btEar;
             const bool         use_brim_ears = object->config().brim_type == btPainted;
             const bool         has_inner_brim = brim_type == btInnerOnly || brim_type == btOuterAndInner || use_auto_brim_ears || use_brim_ears;
-            const bool         has_outer_brim = brim_type == btOuterOnly || brim_type == btOuterAndInner || brim_type == btAutoBrim || use_auto_brim_ears || use_brim_ears;
+            const bool         has_outer_brim = brim_type == btOuterOnly || brim_type == btOuterAndInner || brim_type == btAutoBrim || use_auto_brim_ears || use_brim_ears || sphere_ball;
             coord_t            ear_detection_length = scale_(object->config().brim_ears_detection_length.value);
             coordf_t           brim_ears_max_angle = object->config().brim_ears_max_angle.value;
             //ORCA: Select brim base slices from EFC-compensated outline when enabled.
@@ -475,7 +488,6 @@ static ExPolygons outer_inner_brim_area(const Print& print,
             Polygons           holes_support;
             if (objectWithExtruder.second == extruderNo && brimToWrite.at(object->id()).obj) {
                 double             adhesion = getadhesionCoeff(object);
-                double             maxSpeed = Model::findMaxSpeed(object->model_object());
                 // BBS: brims are generated by volume groups
                 for (const auto& volumeGroup : object->firstLayerObjGroups()) {
                     // find volumePtrs included in this group
@@ -498,7 +510,7 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                     double groupHeight = 0.;
                     // config brim width in auto-brim mode
                     if (has_brim_auto) {
-                        double brimWidthRaw = configBrimWidthByVolumeGroups(adhesion, maxSpeed, groupVolumePtrs, volumeGroup.slices, groupHeight);
+                        double brimWidthRaw = configBrimWidthByVolumeGroups(adhesion, groupVolumePtrs, volumeGroup.slices, groupHeight);
                         brim_width = scale_(floor(brimWidthRaw / flowWidth / 2) * flowWidth * 2);
                     }
                     ExPolygons volume_group_slices_efc;
@@ -519,11 +531,8 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                             else {
                                 brim_width_mod = brim_width;
                             }
-                            //BBS: brim width should be limited to the 1.5*boundingboxSize of a single polygon.
-                            if (has_brim_auto) {
-                                BoundingBox bbox2 = ex_poly.contour.bounding_box();
-                                brim_width_mod = std::min(brim_width_mod, float(std::max(bbox2.size()(0), bbox2.size()(1))));
-                            }
+                            // Kobra Slicer: Orca capped the auto brim at each polygon's own size
+                            // here, so a small contact got a small brim. Removed on purpose.
                             brim_width_mod = floor(brim_width_mod / scaled_flow_width / 2) * scaled_flow_width * 2;
 
                             Polygons ex_poly_holes_reversed = ex_poly.holes;

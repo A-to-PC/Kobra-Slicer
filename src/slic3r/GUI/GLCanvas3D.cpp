@@ -2917,6 +2917,45 @@ void GLCanvas3D::reload_scene(bool refresh_immediately, bool force_full_scene_re
                     coordf_t plate_bbox_x_max_local_coord = plate_bbox_2d.max(0) - plate_origin(0);
                     coordf_t plate_bbox_y_max_local_coord = plate_bbox_2d.max(1) - plate_origin(1);
 
+                    // Kobra: a dock corner tower (see tower_in_dock_corner) grows into the plate, never
+                    // off the back of it. The tower's position is its front edge and slicing decides how
+                    // deep it gets, so while it sits against the right hand side its back edge is held
+                    // DOCK_CORNER_TOWER_GAP from the back of the plate whatever size it comes out.
+                    // Dragged anywhere else it stays put, and is only pushed back on to the plate if it
+                    // would hang off. Moving it re-runs only the brim and G-code steps, not the tower.
+                    if (tower_in_dock_corner(print_cfg)) {
+                        BoundingBoxf foot; // footprint relative to (x, y), brim included
+                        if (current_print->is_step_done(psWipeTower) && current_print->wipe_tower_data().wipe_tower_mesh_data) {
+                            const BoundingBox b = get_extents(current_print->wipe_tower_data().wipe_tower_mesh_data->bottom);
+                            foot = BoundingBoxf(unscale(b.min), unscale(b.max));
+                        } else {
+                            foot = BoundingBoxf(Vec2d(-brim_width, -brim_width),
+                                                Vec2d(wipe_tower_size(0) + brim_width, wipe_tower_size(1) + brim_width));
+                        }
+                        const double gap   = DOCK_CORNER_TOWER_GAP;
+                        const double left  = plate_bbox_x_min_local_coord + gap - foot.min.x();
+                        const double right = plate_bbox_x_max_local_coord - gap - foot.max.x();
+                        const double front = plate_bbox_2d.min(1) - plate_origin(1) + gap - foot.min.y();
+                        const double back  = plate_bbox_y_max_local_coord - gap - foot.max.y();
+                        if (left <= right && front <= back) { // a tower bigger than the plate is left alone
+                            double nx = x, ny = y;
+                            if (std::abs(x - right) < 3.0) { // against the dock side: hold the corner
+                                nx = right;
+                                ny = back;
+                            }
+                            nx = std::clamp(nx, left, right);
+                            ny = std::clamp(ny, front, back);
+                            if (std::abs(nx - x) > 1e-3 || std::abs(ny - y) > 1e-3) {
+                                ConfigOptionFloat wt_x_opt(nx), wt_y_opt(ny);
+                                proj_cfg.option<ConfigOptionFloats>("wipe_tower_x", true)->set_at(&wt_x_opt, plate_id, 0);
+                                proj_cfg.option<ConfigOptionFloats>("wipe_tower_y", true)->set_at(&wt_y_opt, plate_id, 0);
+                                x = float(nx);
+                                y = float(ny);
+                                post_event(SimpleEvent(EVT_GLCANVAS_SCHEDULE_BACKGROUND_PROCESS));
+                            }
+                        }
+                    }
+
                     if (!current_print->is_step_done(psWipeTower) || !current_print->wipe_tower_data().wipe_tower_mesh_data) {
                         // update for wipe tower position
                         {

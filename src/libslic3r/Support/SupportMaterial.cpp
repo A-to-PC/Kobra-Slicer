@@ -6,6 +6,7 @@
 #include "SupportMaterial.hpp"
 #include "SupportCommon.hpp"
 #include "Geometry.hpp"
+#include "Geometry/ConvexHull.hpp"
 #include "Point.hpp"
 #include "MutablePolygon.hpp"
 
@@ -616,7 +617,8 @@ Polygons collect_slices_outer(const Layer &layer)
 
 struct SupportGridParams {
     SupportGridParams(const PrintObjectConfig &object_config, const Flow &support_material_flow) :
-        style(object_config.support_style.value),
+        // Kobra Slicer: Sphere/Ball masts are snug whatever the style box says (the grid snaps them to 2.9 mm cells).
+        style(object_config.support_type.value == stSphere ? smsSnug : object_config.support_style.value),
         grid_resolution(object_config.support_base_pattern_spacing.value + support_material_flow.spacing()),
         support_angle(Geometry::deg2rad(object_config.support_angle.value)),
         extrusion_width(support_material_flow.spacing()),
@@ -652,6 +654,8 @@ public:
         if (m_style == smsDefault) m_style = smsGrid;
         if (std::set<SupportMaterialStyle>{smsTreeSlim, smsTreeStrong, smsTreeHybrid, smsTreeOrganic, smsMangrove}.count(m_style))
             m_style = smsGrid;
+        // Kobra Slicer: Sphere/Ball masts keep their own 6 x 3 mm shape (the grid snaps them to 2.9 mm cells).
+        if (m_style == smsSphere) m_style = smsSnug;
         switch (m_style) {
         case smsGrid:
         {
@@ -747,6 +751,7 @@ public:
         case smsTreeStrong:
         case smsTreeHybrid:
         case smsTreeOrganic:
+        case smsSphere: // mapped to smsSnug in the constructor
         case smsMangrove:
             assert(false);
             //[[fallthrough]];
@@ -1324,6 +1329,62 @@ std::vector<Polygons> PrintObjectSupportMaterial::buildplate_covered(const Print
     return buildplate_covered;
 }
 
+// Kobra Slicer: Sphere/Ball support (Jason, 20/12/2026; his design, proven on the Cat_Ballv2 plate
+// 17/12: "not a single little bit of movement"). Three vertical masts under the ball, 120 degrees
+// apart, halfway along the underside between the bed contact and the widest point (45 degrees on a
+// true sphere). Returned as support enforcers, one copy per layer up to the widest slice: the normal
+// support engine supports the ball only where its underside crosses a mast, so each mast's top follows
+// the ball (the concave top) and the mast runs straight down to the bed. Footprint 6 x 3 mm
+// (tangential x radial), the size of the masts on the proven plate.
+static std::vector<Polygons> sphere_ball_masts(const PrintObject &object)
+{
+    std::vector<Polygons> out;
+    const auto layers = object.layers();
+    if (layers.size() < 3)
+        return out;
+    // Work from the ball's outline, not its area: an open (lattice) ball has far less area than a solid disc
+    // of the same size, which put the masts too close to the middle. Radius of each slice = half its widest extent.
+    std::vector<double> radii(layers.size(), 0.);
+    size_t widest = 0;
+    for (size_t i = 0; i < layers.size(); ++ i) {
+        if (! layers[i]->lslices.empty()) {
+            const BoundingBox bb = get_extents(layers[i]->lslices);
+            radii[i] = 0.5 * double(std::max(bb.size().x(), bb.size().y()));
+        }
+        if (radii[i] > radii[widest])
+            widest = i;
+    }
+    if (widest == 0 || radii[widest] <= 0.)
+        return out; // widest at the bed: nothing hangs over, nothing to hold
+    // Profile length from the bed up to the widest slice.
+    auto radius = [&radii](size_t i) { return radii[i]; };
+    std::vector<double> run(widest + 1, 0.);
+    for (size_t i = 1; i <= widest; ++ i)
+        run[i] = run[i - 1] + std::hypot(scale_(layers[i]->print_z - layers[i - 1]->print_z), radius(i) - radius(i - 1));
+    size_t mid = 0;
+    while (mid < widest && run[mid] < 0.5 * run[widest])
+        ++ mid;
+    const double d      = radius(mid);
+    const Vec2d  centre = get_extents(layers[widest]->lslices).center().cast<double>();
+    const double half_t = scale_(3.0), half_r = scale_(1.5);
+    Polygons masts;
+    for (double deg : { -90., 30., 150. }) {
+        const double a = Geometry::deg2rad(deg);
+        const Vec2d  radial(std::cos(a), std::sin(a));
+        const Vec2d  tangent(-radial.y(), radial.x());
+        const Vec2d  c = centre + radial * d;
+        Polygon rect;
+        for (const Vec2d &k : { Vec2d(-1., -1.), Vec2d(1., -1.), Vec2d(1., 1.), Vec2d(-1., 1.) })
+            rect.points.emplace_back((c + tangent * (k.x() * half_t) + radial * (k.y() * half_r)).cast<coord_t>());
+        rect.make_counter_clockwise();
+        masts.emplace_back(std::move(rect));
+    }
+    out.assign(layers.size(), Polygons());
+    for (size_t i = 0; i <= widest; ++ i)
+        out[i] = masts;
+    return out;
+}
+
 struct SupportAnnotations
 {
     SupportAnnotations(const PrintObject &object, const std::vector<Polygons> &buildplate_covered) :
@@ -1334,6 +1395,15 @@ struct SupportAnnotations
         // Append custom supports.
         object.project_and_append_custom_facets(false, EnforcerBlockerType::ENFORCER, enforcers_layers);
         object.project_and_append_custom_facets(false, EnforcerBlockerType::BLOCKER, blockers_layers);
+
+        // Kobra Slicer: Sphere/Ball places its own three mast enforcers.
+        if (object.config().support_type.value == stSphere) {
+            std::vector<Polygons> masts = sphere_ball_masts(object);
+            if (enforcers_layers.size() < masts.size())
+                enforcers_layers.resize(masts.size());
+            for (size_t i = 0; i < masts.size(); ++ i)
+                polygons_append(enforcers_layers[i], masts[i]);
+        }
 
         // Expand the blocker a bit. Custom blockers produce strips
         // spanning just the projection between the two slices.
@@ -1654,6 +1724,15 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
 #ifdef SLIC3R_DEBUG
                 ExPolygons enforcers_united = union_ex(enforcer_polygons_src);
 #endif // SLIC3R_DEBUG
+                if (object_config.support_type.value == stSphere) {
+                    // Sphere/Ball: the masts hold the ball's outer skin, so an open (lattice) ball is held where its
+                    // outline passes over a mast, gaps or not. Each layer adds the ring between its outline and the
+                    // one below, which steps the mast tops into a cup that follows the ball.
+                    const Polygons hull       { Geometry::convex_hull(layer.lslices) };
+                    const Polygons lower_hull = lower_layer_polygons.empty() ? Polygons() : Polygons{ Geometry::convex_hull(lower_layer_polygons) };
+                    enforcer_polygons = diff(intersection(hull, enforcer_polygons_src),
+                        expand(lower_hull, 0.05f * no_interface_offset, SUPPORT_SURFACES_OFFSET_PARAMETERS));
+                } else
                 enforcer_polygons = diff(intersection(layer.lslices, enforcer_polygons_src),
                     // Inflate just a tiny bit to avoid intersection of the overhang areas with the object.
                     expand(lower_layer_polygons, 0.05f * no_interface_offset, SUPPORT_SURFACES_OFFSET_PARAMETERS));
@@ -2104,7 +2183,8 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
 
     // BBS: tree support is selected so normal supports need not be generated.
     // Note we still need to go through the following steps if support is disabled but raft is enabled.
-    if (m_object_config->enable_support.value && (m_object_config->support_type.value != stNormalAuto && m_object_config->support_type.value != stNormal)) {
+    if (m_object_config->enable_support.value && (m_object_config->support_type.value != stNormalAuto && m_object_config->support_type.value != stNormal &&
+                                                 m_object_config->support_type.value != stSphere)) {
         return SupportGeneratorLayersPtr();
     }
 

@@ -3892,6 +3892,19 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
 	out.apply(this->printers.get_edited_preset().config);
     out.apply(this->project_config);
 
+    // Kobra Slicer: tower ON = stock (Jason, 19/12/2026: "tower on is stock not read any of
+    // the editable settings... tower on stock, tower off my settings"). The toolchange
+    // retraction Length and Extra length on restart are taken from the printer's stock
+    // (system) profile, never from the user's printer preset, and the settings page does
+    // not show them. Only the tower-on toolchange uses them; the tower-off toolchange
+    // (GCode.cpp) never reads them. A printer preset with no system profile behind it
+    // has no stock to take, and keeps its own values.
+    if (const Preset *stock = this->printers.get_selected_preset_parent(); stock != nullptr && stock->is_system) {
+        for (const char *key : { "retract_length_toolchange", "retract_restart_extra_toolchange" })
+            if (const ConfigOption *opt = stock->config.option(key); opt != nullptr)
+                out.set_key_value(key, opt->clone());
+    }
+
     // BBS
     size_t  num_filaments = this->filament_presets.size();
 

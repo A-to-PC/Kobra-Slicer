@@ -179,6 +179,14 @@ once this is posted publicly, including to Anycubic's own K3M Facebook page).
   Kobra Slicer's send pop-up for this printer doesn't bring those up: they came up on stock, they
   don't now. Add them back to the C5 Pro send dialog so a job can be configured the way stock
   allowed. Not urgent — logged to do at a later date, not to be fixed opportunistically mid-work.
+- **Sphere/Ball support, BUILT 20/12/2026 (Support > Type > Sphere/Ball; Style shows Sphere/Ball):**
+  a ball standing on a small contact dot rocks on that dot even with a 20 mm brim (cat balls,
+  34 mm tall on a 5.3 mm contact). Jason's design, proven by hand on the Cat_Ballv2 plate 17/12
+  ("not a single little bit of movement"): a bigger brim plus three vertical masts with concave
+  tops, halfway round the underside between the bed contact and the widest point. Built as: the
+  auto (smart) brim, always on with Sphere/Ball, plus three 6 x 3 mm snug masts 120 degrees apart,
+  placed by the normal support engine from enforcers it sets itself, so each mast top follows the
+  ball. Test [Sphere]. Not yet printed from the slicer.
 - (add more here as they come in — expect requests to arrive quickly once this is public)
 
 ## Virtual mixed colours — 4 filaments into 10 or more, 04/12/2026 — SHIPPED in v1.2.0

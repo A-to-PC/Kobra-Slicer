@@ -464,3 +464,36 @@ TEST_CASE("Profile validator flags dangling and renamed preset references", "[Pr
     }
 }
 
+// Tower ON = stock (Jason, 19/12/2026: "tower on is stock not read any of the editable
+// settings... tower on stock, tower off my settings"). The toolchange retraction Length and
+// Extra length on restart are what the printer's stock (system) profile says. A user printer
+// preset that changed them is not read; the tower-off toolchange never reads them at all.
+TEST_CASE("Toolchange retraction comes from the printer's stock profile, not the user's preset", "[Preset][Bundle][Toolchange]")
+{
+    PresetBundle bundle;
+
+    Preset &stock = add_inmemory_preset(bundle.printers, "Stock Printer");
+    stock.is_system = true;
+    stock.config.set_key_value("retract_length_toolchange", new ConfigOptionFloats({ 3. }));
+    stock.config.set_key_value("retract_restart_extra_toolchange", new ConfigOptionFloats({ -0.8 }));
+
+    DynamicPrintConfig mine(stock.config);
+    mine.option<ConfigOptionString>(BBL_JSON_KEY_INHERITS, true)->value = "Stock Printer";
+    mine.set_key_value("retract_length_toolchange", new ConfigOptionFloats({ 0.8 }));
+    mine.set_key_value("retract_restart_extra_toolchange", new ConfigOptionFloats({ 0. }));
+    bundle.printers.load_preset(std::string(), "My Printer", mine, /*select=*/true);
+    REQUIRE(bundle.printers.get_edited_preset().name == "My Printer");
+    const auto *edited_len = bundle.printers.get_edited_preset().config.opt<ConfigOptionFloats>("retract_length_toolchange");
+    REQUIRE(edited_len != nullptr);
+    REQUIRE(edited_len->values.size() == 1);
+    REQUIRE(edited_len->get_at(0) == Catch::Approx(0.8));
+
+    // A bare bundle has no filament chosen; full_config() needs one.
+    bundle.filament_presets = { bundle.filaments.default_preset().name };
+    bundle.filaments.select_preset(0);
+    DynamicPrintConfig out = bundle.full_config(false);
+    CHECK(out.opt<ConfigOptionFloats>("retract_length_toolchange")->get_at(0) == Catch::Approx(3.));
+    CHECK(out.opt<ConfigOptionFloats>("retract_restart_extra_toolchange")->get_at(0) == Catch::Approx(-0.8));
+    // Everything else on the user's preset is still theirs.
+    CHECK(bundle.printers.get_edited_preset().config.opt<ConfigOptionFloats>("retract_length_toolchange")->get_at(0) == Catch::Approx(0.8));
+}

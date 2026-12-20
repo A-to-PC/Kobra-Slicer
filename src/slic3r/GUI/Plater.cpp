@@ -86,6 +86,7 @@
 #include "GUI_Factories.hpp"
 #include "wxExtensions.hpp"
 #include "../Utils/PrintHost.hpp"
+#include "../Utils/Moonraker.hpp"
 #include "MainFrame.hpp"
 #include "format.hpp"
 #include "3DScene.hpp"
@@ -16295,6 +16296,11 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
         const auto* ff_code_opt         = physical_printer_config->option<ConfigOptionString>("printhost_apikey");
         const bool flashforge_local_api = host_type == htFlashforge && ff_serial_opt != nullptr && !ff_serial_opt->value.empty() &&
                                           ff_code_opt != nullptr && !ff_code_opt->value.empty();
+        // Kobra Slicer: a Creator 5 / 5 Pro on Strata (Klipper, reached through Moonraker) gets the same
+        // upload box as FlashForge's own firmware: Leveling before print, Time-lapse and the
+        // colour-to-head mapping (Jason, 19/12/2026). Moonraker sends the ticks just before the start.
+        const std::string printer_model  = preset_bundle->printers.get_edited_preset().config.opt_string("printer_model");
+        const bool strata_moonraker      = host_type == htMoonraker && printer_model.find("Creator 5") != std::string::npos;
 
         std::unique_ptr<PrintHostSendDialog> pDlg;
         if (host_type == htElegooLink) {
@@ -16311,22 +16317,29 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
                                                                  storage_paths, storage_names,
                                                                  config->get_bool("open_device_tab_post_upload"),
                                                                  upload_job.printhost.get());
-        } else if (flashforge_local_api) {
-            auto* flashforge_host = dynamic_cast<Flashforge*>(upload_job.printhost.get());
-            if (flashforge_host == nullptr) {
-                show_error(this, _L("Flashforge host is not available."), false);
-                return;
-            }
-
+        } else if (flashforge_local_api || strata_moonraker) {
+            Flashforge*                         flashforge_host = nullptr;
             std::vector<FlashforgeMaterialSlot> slots;
             bool                                supports_material_station = false;
-            {
+            if (flashforge_local_api) {
+                flashforge_host = dynamic_cast<Flashforge*>(upload_job.printhost.get());
+                if (flashforge_host == nullptr) {
+                    show_error(this, _L("Flashforge host is not available."), false);
+                    return;
+                }
                 wxBusyCursor wait;
                 wxString     msg;
                 if (!flashforge_host->fetch_material_slots(slots, &supports_material_station, msg)) {
                     show_error(this, msg.empty() ? _L("Unable to log in to the Flashforge printer.") : msg, false);
                     return;
                 }
+            } else if (auto* moonraker_host = dynamic_cast<Moonraker*>(upload_job.printhost.get()); moonraker_host != nullptr) {
+                // No AFC answer is not fatal: the box then shows levelling and timelapse only.
+                wxBusyCursor wait;
+                wxString     msg;
+                supports_material_station = moonraker_host->fetch_afc_lanes(slots, msg) && !slots.empty();
+                if (!supports_material_station)
+                    slots.clear();
             }
 
             std::vector<FilamentInfo> project_filaments;

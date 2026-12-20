@@ -330,6 +330,7 @@ static t_config_enum_values s_keys_map_SupportMaterialStyle {
     { "tree_slim",      smsTreeSlim },
     { "tree_strong",    smsTreeStrong },
     { "tree_hybrid",    smsTreeHybrid },
+    { "sphere",         smsSphere },
     { "mangrove",       smsMangrove }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SupportMaterialStyle)
@@ -347,7 +348,8 @@ static t_config_enum_values s_keys_map_SupportType{
     { "normal(auto)",   stNormalAuto },
     { "tree(auto)", stTreeAuto },
     { "normal(manual)", stNormal },
-    { "tree(manual)", stTree }
+    { "tree(manual)", stTree },
+    { "sphere", stSphere }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SupportType)
 
@@ -5313,6 +5315,9 @@ void PrintConfigDef::init_fff_params()
     //def->tooltip = L("When retraction is triggered before changing tool, filament is pulled back "
     //               "by the specified amount (the length is measured on raw filament, before it enters "
     //               "the extruder).");
+    def->tooltip = L("Filament pulled back before a toolchange when the prime tower is on. Always the "
+                     "printer's stock profile value; not editable. With the prime tower off this is not "
+                     "used: a toolchange parks 3 mm and primes Prime after pickup.");
     def->sidetext = L("mm");	// millimeters, CIS languages need translation
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloats { 10. });
@@ -5320,15 +5325,11 @@ void PrintConfigDef::init_fff_params()
     def = this->add("toolchange_prime_length", coFloats);
     def->label = L("Prime after pickup");
     def->full_label = "Prime after pickup (toolchange)";
-    def->tooltip = L("Only used when the prime tower is off. The object-side prime always restores exactly "
-                     "the toolchange retraction length first, so the void the park pull made is refilled and "
-                     "no filament leaves the nozzle. This value is EXTRA filament pushed in on top of that "
-                     "restore, as the last thing before the first extrusion, to replace ooze lost from the "
-                     "melt zone while the head was parked. Leave it at 0 (the default) for a balanced restore, "
-                     "which is almost always what you want; raise it only for a head that starts its first "
-                     "bead light. Because the restore is now independent, raising the toolchange retraction "
-                     "length for a stringy head no longer starves the object. Anything set here has nowhere "
-                     "to go but out, and too much lands as a dot at the start of the first bead.");
+    def->tooltip = L("Only used when the prime tower is off. With the tower off a toolchange parks 3 mm and "
+                     "the new head primes once at the part, just before its first extrusion. At 0 (the "
+                     "default) that prime is the same 3 mm. Set a value to prime this amount instead. It is "
+                     "the whole prime, never extra on top. With the tower on the toolchange Length and Extra "
+                     "length on restart are used, as stock, and this is not.");
     def->sidetext = L("mm");
     def->min = 0;
     def->mode = comAdvanced;
@@ -5529,7 +5530,8 @@ void PrintConfigDef::init_fff_params()
     def = this->add("retract_restart_extra_toolchange", coFloats);
     def->label = L("Extra length on restart");
     def->tooltip = L("When the retraction is compensated after changing tool, the extruder will push "
-                  "this additional amount of filament.");
+                  "this additional amount of filament. Always the printer's stock profile value; not "
+                  "editable. Not used with the prime tower off.");
     def->sidetext = L("mm");	// millimeters, CIS languages need translation
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloats { 0. });
@@ -6144,7 +6146,10 @@ void PrintConfigDef::init_fff_params()
     def->label = L("Type");
     def->category = L("Support");
     def->tooltip = L("Normal (auto) and Tree (auto) are used to generate support automatically. "
-                     "If Normal (manual) or Tree (manual) is selected, only support enforcers are generated.");
+                     "If Normal (manual) or Tree (manual) is selected, only support enforcers are generated.\n"
+                     "Sphere/Ball: for a ball standing on a small contact. A bigger brim (the auto brim) plus "
+                     "three vertical masts with concave tops, halfway round the underside between the bed "
+                     "contact and the widest point.");
     def->enum_keys_map = &ConfigOptionEnum<SupportType>::get_enum_values();
     def->enum_values.push_back("normal(auto)");
     def->enum_values.push_back("tree(auto)");
@@ -6154,6 +6159,8 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Tree (auto)"));
     def->enum_labels.push_back(L("Normal (manual)"));
     def->enum_labels.push_back(L("Tree (manual)"));
+    def->enum_values.push_back("sphere");
+    def->enum_labels.push_back(L("Sphere/Ball"));
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionEnum<SupportType>(stNormalAuto));
 
@@ -6453,6 +6460,7 @@ void PrintConfigDef::init_fff_params()
     def->enum_values.push_back("tree_slim");
     def->enum_values.push_back("tree_strong");
     def->enum_values.push_back("tree_hybrid");
+    def->enum_values.push_back("sphere");
     def->enum_values.push_back("mangrove");
     def->enum_labels.push_back(L("Default (Grid/Organic)"));
     def->enum_labels.push_back(L("Grid"));
@@ -6461,6 +6469,7 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Tree Slim"));
     def->enum_labels.push_back(L("Tree Strong"));
     def->enum_labels.push_back(L("Tree Hybrid"));
+    def->enum_labels.push_back(L("Sphere/Ball"));
     def->enum_labels.push_back(L("Mangrove Tree"));
 
     def->mode = comAdvanced;
@@ -6909,7 +6918,9 @@ void PrintConfigDef::init_fff_params()
                      "dropped there when loaded and spaced leftwards from there, and each colour's run of "
                      "objects is ordered to begin on that side, so the first move after picking a head up is "
                      "a short one. The ordering half only applies with the prime tower off: with a tower, the "
-                     "tower is the right thing to order around and nothing changes. Keep it off on any other "
+                     "tower is the right thing to order around and nothing changes. A prime tower goes in the "
+                     "back right corner, 5 mm in from both edges, and grows towards the front as colours are "
+                     "added so it never hangs off the back of the plate. Keep it off on any other "
                      "machine: nothing else docks along an edge like this.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));

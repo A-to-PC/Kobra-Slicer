@@ -1059,7 +1059,9 @@ bool FlashforgePrintHostSendDialog::slot_matches_filament(const Slic3r::Flashfor
 
 bool FlashforgePrintHostSendDialog::validate_before_close()
 {
-    if (!m_use_material_station && m_project_filaments.size() > 1) {
+    // FlashForge's own firmware cannot print several materials without the IFS. Strata (no m_host,
+    // Moonraker) can: with the mapping off each file colour T<n> goes to head n, as sliced.
+    if (m_host != nullptr && !m_use_material_station && m_project_filaments.size() > 1) {
         show_error(this, _L("This plate uses multiple materials. Enable IFS and assign each tool to a printer slot."));
         return false;
     }
