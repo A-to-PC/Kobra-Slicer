@@ -52,7 +52,7 @@ TEST_CASE("TreeSupport: mangrove enum value and serialization key", "[TreeSuppor
     const auto &keys = ConfigOptionEnum<SupportMaterialStyle>::get_enum_values();
     REQUIRE(keys.count("mangrove") == 1);
     REQUIRE(keys.at("mangrove") == int(smsMangrove));
-    REQUIRE(int(smsMangrove) == 7);
+    REQUIRE(int(smsMangrove) == 8); // after Sphere/Ball (7), merged 20/12/2026
 
     const ConfigOptionDef *def = print_config_def.get("support_style");
     REQUIRE(def != nullptr);
@@ -165,4 +165,49 @@ TEST_CASE("TreeSupport: mangrove consolidates instead of carpeting", "[TreeSuppo
     REQUIRE(mangrove_feet <= strong_feet);
 
     REQUIRE(total_base_area(mangrove.objects().front()) < total_base_area(strong.objects().front()));
+}
+
+// Placement-first Mangrove (Jason, 15 Dec 2026): "One trunk in each corner around the model ... no more than one
+// trunk in every corner", 2 or 3 roots on the non-model side. Judged on the mushroom (the ball's own support is only
+// its bottom 2 mm) at the bed: every strand must come down on a corner trunk, so nothing stands on the bed under the
+// middle of a slab edge (halfway between two corners, where straight-down columns would be). Mid-height is not used:
+// at a 40 deg climb a branch moves ~10 mm sideways in 12 mm of drop and the far tips are ~20 mm from their corner, so
+// branches are still joining there. Island counts are not used either: thick straight columns merge into one blob.
+TEST_CASE("TreeSupport: mangrove places at most one trunk per corner", "[TreeSupport][Mangrove]")
+{
+    // The plan's mushroom: a 10x10x25 pillar under a 40x40x5 slab, so the support is 25 mm of trunk.
+    TriangleMesh mushroom = Slic3r::make_cube(10., 10., 25.);
+    TriangleMesh slab     = Slic3r::make_cube(40., 40., 5.);
+    slab.translate(-15.f, -15.f, 25.f);
+    mushroom.merge(slab);
+    Slic3r::Print print;
+    Slic3r::Test::init_and_process_print({ mushroom }, print, {
+        { "enable_support", 1 },
+        { "support_type",   "tree(auto)" },
+        { "support_style",  "mangrove" },
+        // the harness arranges round the origin, so centre the bed there too (trunk spots must be on the bed)
+        { "printable_area", "-100x-100,100x-100,100x100,-100x100" },
+        { "layer_height",   0.2 },
+        { "initial_layer_print_height", 0.3 },
+    });
+    const PrintObject *object = print.objects().front();
+    std::vector<const SupportLayer *> with_support;
+    for (const SupportLayer *layer : object->support_layers())
+        if (!layer->base_areas.empty() || !layer->support_islands.empty())
+            with_support.push_back(layer);
+    REQUIRE(!with_support.empty());
+    const SupportLayer *bed = with_support.front();
+    const ExPolygons &islands = bed->base_areas.empty() ? bed->support_islands : bed->base_areas;
+    REQUIRE(islands.size() >= 1);
+    const BoundingBox slab_box = get_extents(object->layers().back()->lslices);
+    const Point c = slab_box.center();
+    const coord_t hx = slab_box.size().x() / 2, hy = slab_box.size().y() / 2;
+    const Point edge_mids[4] = { c + Point(0, -hy), c + Point(hx, 0), c + Point(0, hy), c + Point(-hx, 0) };
+    int covered = 0;
+    for (const Point &pt : edge_mids)
+        for (const ExPolygon &ex : islands)
+            if (ex.contains(pt)) { ++covered; break; }
+    INFO("support top " << with_support.back()->print_z << " mm; on the bed (" << bed->print_z << " mm) "
+         << islands.size() << " islands, " << covered << " of 4 slab-edge midpoints covered");
+    REQUIRE(covered == 0);
 }
