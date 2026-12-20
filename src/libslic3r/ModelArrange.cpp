@@ -3,6 +3,10 @@
 #include <libslic3r/Model.hpp>
 #include <libslic3r/Geometry/ConvexHull.hpp>
 #include <libslic3r/Print.hpp>
+#include <libslic3r/Brim.hpp>
+#include <libslic3r/ClipperUtils.hpp>
+#include <libslic3r/MaterialType.hpp>
+#include <libslic3r/TriangleMeshSlicer.hpp>
 #include "MTUtils.hpp"
 
 namespace Slic3r {
@@ -120,6 +124,57 @@ arrangement::ArrangePolygon get_arrange_poly(ModelInstance* inst, const Slic3r::
     return get_arrange_poly(PtrWrapper{ inst },config);
 }
 
+// Kobra Slicer: what an instance puts on the bed on its first layer, in the frame
+// ModelInstance::get_arrange_polygon() builds its outline in (its own scale and tilt, no Z rotation,
+// no XY offset), plus its height. Sliced halfway up the first layer, as the slicer will.
+struct BedFootprint
+{
+    ExPolygons footprint;
+    double     height = 0.;
+};
+static BedFootprint bed_footprint(const ModelInstance &instance, const DynamicPrintConfig &config)
+{
+    Vec3d rotation = instance.get_rotation();
+    rotation.z()   = 0.;
+    Geometry::Transformation t(instance.get_matrix());
+    t.set_offset(instance.get_offset().z() * Vec3d::UnitZ());
+    t.set_rotation(rotation);
+
+    BedFootprint       out;
+    const ModelObject *obj = instance.get_object();
+    BoundingBoxf3      bbox;
+    for (const ModelVolume *v : obj->volumes)
+        if (v->is_model_part())
+            bbox.merge(v->mesh().transformed_bounding_box(t.get_matrix() * v->get_matrix()));
+    if (!bbox.defined)
+        return out;
+
+    double first_layer = 0.2;
+    if (config.has("initial_layer_print_height"))
+        first_layer = config.opt_float("initial_layer_print_height");
+    const float z = float(bbox.min.z() + first_layer / 2.);
+    for (const ModelVolume *v : obj->volumes)
+        if (v->is_model_part()) {
+            MeshSlicingParamsEx params;
+            params.trafo = t.get_matrix() * v->get_matrix();
+            append(out.footprint, slice_mesh_ex(v->mesh().its, {z}, params).front());
+        }
+    out.footprint = union_ex(out.footprint);
+    out.height    = bbox.size().z();
+    return out;
+}
+
+// Kobra Slicer: how far an Auto brim will reach out from this footprint (mm), the same way the
+// slicer will work it out (Brim.cpp).
+static double auto_brim_reach(const BedFootprint &bed, const DynamicPrintConfig &config, const std::vector<int> &extrude_ids)
+{
+    double adhesion = 1.;
+    auto  *filament_types = dynamic_cast<const ConfigOptionStrings *>(config.option("filament_type"));
+    if (filament_types != nullptr && !extrude_ids.empty() && extrude_ids.front() >= 1)
+        MaterialType::get_adhesion_coefficient(filament_types->get_at(extrude_ids.front() - 1), adhesion);
+    return auto_brim_width_for_footprint(bed.footprint, bed.height, adhesion);
+}
+
 ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::DynamicPrintConfig& config)
 {
     ArrangePolygon ap = get_arrange_poly(PtrWrapper{ instance }, config);
@@ -168,25 +223,35 @@ ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::
     // to cover every such thing, not just one of them.
     //
     // It used to be a flat 1 mm, or 6/24 mm when support was on, and never once looked at the brim
-    // settings. A 5 mm brim therefore overlapped its neighbour by 4 mm, and mouse ears, which reach
-    // a full brim width out from the corners they sit on, overlapped by the same. That is why
-    // objects arranged with a wide brim came out touching.
+    // settings, so how far brims overlapped was down to luck. It now follows each part's real brim,
+    // and neighbouring brims are packed to a fixed overlap (see the end of this function).
     ap.brim_width = 1.0;
 
     // Brim. The outward reach is the gap the brim is held off the object plus the brim itself.
     // Every brim type that prints anything measures outward by brim_width: ears are discs of that
     // radius placed on the corners, so they reach exactly as far as a plain outer brim does.
+    // Auto works its width out per part from the first layer footprint and the part's height, so the
+    // brim_width box (which Auto ignores) is the wrong number here; work the real one out the same way.
+    double       brim_reach = 0.;
+    BedFootprint bed;
     auto brim_type_ptr = obj->get_config_value<ConfigOptionEnum<BrimType>>(config, "brim_type");
     if (brim_type_ptr != nullptr && brim_type_ptr->value != btNoBrim) {
-        double brim_reach = 0.;
-        auto   brim_width_ptr = obj->get_config_value<ConfigOptionFloat>(config, "brim_width");
-        if (brim_width_ptr != nullptr)
-            brim_reach = brim_width_ptr->value;
-        auto brim_gap_ptr = obj->get_config_value<ConfigOptionFloat>(config, "brim_object_gap");
-        if (brim_gap_ptr != nullptr)
-            brim_reach += brim_gap_ptr->value;
+        bed = bed_footprint(*instance, config);
+        if (brim_type_ptr->value == btAutoBrim) {
+            brim_reach = auto_brim_reach(bed, config, ap.extrude_ids);
+        } else {
+            auto brim_width_ptr = obj->get_config_value<ConfigOptionFloat>(config, "brim_width");
+            if (brim_width_ptr != nullptr)
+                brim_reach = brim_width_ptr->value;
+        }
+        if (brim_reach > 0.) {
+            auto brim_gap_ptr = obj->get_config_value<ConfigOptionFloat>(config, "brim_object_gap");
+            if (brim_gap_ptr != nullptr)
+                brim_reach += brim_gap_ptr->value;
+        }
         ap.brim_width = std::max(ap.brim_width, brim_reach);
     }
+    bool has_object_skirt = false;
 
     // Per object skirt. A skirt drawn around the whole plate does not come between two objects, but
     // a per object one does: it is a loop round each of them, so it has to fit in the gap as well.
@@ -204,6 +269,7 @@ ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::
         }
         // A per object skirt is drawn outside the brim, so the two add up rather than overlap.
         ap.brim_width += skirt_reach;
+        has_object_skirt = skirt_reach > 0.;
     }
 
     // Support. For by-layer printing, need to shrink bed a little, so the support won't go outside bed.
@@ -219,12 +285,39 @@ ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::
         auto support_type = support_type_ptr->value;
         auto enable_support = supp_type_ptr->getBool();
 
-        if (enable_support && (support_type == stNormalAuto || support_type == stNormal))
+        if (enable_support && (support_type == stNormalAuto || support_type == stNormal || support_type == stSphere))
             ap.brim_width = std::max(ap.brim_width, 6.0);
         else if (enable_support) {
             ap.brim_width = std::max(ap.brim_width, 24.0); // 2*MAX_BRANCH_RADIUS_FIRST_LAYER
             ap.has_tree_support = true;
         }
+    }
+
+    // Kobra Slicer: neighbouring brims are packed to overlap by BRIM_JOIN_OVERLAP, so every brim on
+    // the plate prints as one sheet and no part can lift on its own.
+    //
+    // The outline arrange packs is what the part covers seen from above, and the brim grows from
+    // what touches the bed, which can be far smaller: a ball stands on a dot in the middle of its
+    // outline. Growing the outline by the brim width therefore set balls a whole ball apart and their
+    // brims never met. So the outline packed here is the brim itself, held back by half the overlap,
+    // together with the part's own outline plus a small clearance so the parts themselves never meet.
+    // Neighbours then pack until their brims overlap, or until the parts are as close as they can go.
+    //
+    // Only where the brim is the outermost thing on the first layer and goes outward: a per object
+    // skirt or support reaching further still needs its own room, an inner only brim has nothing
+    // outside to join, and a painted brim only prints where it was painted.
+    constexpr double BRIM_JOIN_OVERLAP   = 2.;
+    constexpr double PART_CLEARANCE      = 1.; // each side, the gap two parts with no brim get
+    const bool       brim_goes_outward   = brim_type_ptr != nullptr && brim_type_ptr->value != btInnerOnly &&
+                                           brim_type_ptr->value != btPainted;
+    if (brim_goes_outward && brim_reach > 0. && !has_object_skirt && ap.brim_width <= brim_reach + EPSILON &&
+        !bed.footprint.empty()) {
+        const double held_back = brim_reach - std::min(BRIM_JOIN_OVERLAP, brim_reach) / 2.;
+        Polygons     outline   = offset(bed.footprint, float(scaled(held_back)));
+        append(outline, offset(ap.poly.contour, float(scaled(PART_CLEARANCE))));
+        ap.poly.contour = Geometry::convex_hull(outline);
+        ap.poly.holes.clear();
+        ap.brim_width = 0.;
     }
 
     auto size = obj->instance_convex_hull_bounding_box(instance).size();

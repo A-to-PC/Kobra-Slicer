@@ -1604,6 +1604,9 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
             wxGetApp().plater()->update();
         }
         update_wiping_button_visibility();
+        // Kobra: the printer tab shows or hides its toolchange boxes by the tower setting.
+        if (Tab *printer_tab = wxGetApp().get_tab(Preset::TYPE_PRINTER))
+            printer_tab->toggle_options();
     }
 
 
@@ -2844,7 +2847,8 @@ void TabPrint::toggle_options()
         auto def = print_config_def.get("support_style");
         std::vector<int> enum_set_normal = {smsDefault, smsGrid, smsSnug };
         std::vector<int> enum_set_tree   = { smsDefault, smsTreeSlim, smsTreeStrong, smsTreeHybrid, smsTreeOrganic };
-        auto &           set             = is_tree(support_type) ? enum_set_tree : enum_set_normal;
+        std::vector<int> enum_set_sphere = { smsSphere }; // Kobra Slicer: Sphere/Ball type = Sphere/Ball style
+        auto &           set             = support_type == stSphere ? enum_set_sphere : is_tree(support_type) ? enum_set_tree : enum_set_normal;
         auto &           opt             = const_cast<ConfigOptionDef &>(field->m_opt);
         auto             cb              = dynamic_cast<ComboBox *>(choice->window);
         auto             n               = cb->GetValue();
@@ -5597,11 +5601,13 @@ void TabPrinter::toggle_options()
 
         bool toolchange_retraction = m_config->opt_float("retract_length_toolchange", variant_index) > 0;
         toggle_option("retract_restart_extra_toolchange", have_multiple_extruders && toolchange_retraction, i);
-        // Kobra: the post park prime only does anything with the prime tower off, so the
-        // box is only live then. It is the total pushed back in after the head is picked up.
-        toggle_option("toolchange_prime_length",
-                      have_multiple_extruders && toolchange_retraction
-                          && !wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_bool("enable_prime_tower"), i);
+        // Kobra: tower on = stock. The toolchange Length and Extra length on restart come from the
+        // printer's stock profile (PresetBundle::full_fff_config), never from this page, so they are
+        // never shown. Tower off = a 3 mm park and Prime after pickup (or 3); it never reads them.
+        const bool prime_tower = wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_bool("enable_prime_tower");
+        toggle_line("retract_length_toolchange", false, i);
+        toggle_line("retract_restart_extra_toolchange", false, i);
+        toggle_option("toolchange_prime_length", have_multiple_extruders && !prime_tower, i);
 
         toggle_option("long_retractions_when_cut", !use_firmware_retraction && m_config->opt_int("enable_long_retraction_when_cut"), i);
         toggle_line("retraction_distances_when_cut", m_config->opt_bool("long_retractions_when_cut", variant_index), i);

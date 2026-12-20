@@ -361,6 +361,7 @@ public:
 
     bool                         has_brim() const       {
         return ((this->config().brim_type != btNoBrim && this->config().brim_width.value > 0.) || this->config().brim_type == btAutoBrim
+            || (this->config().enable_support.value && this->config().support_type.value == stSphere) // Kobra Slicer: Sphere/Ball
             || (this->config().brim_type == btPainted && !this->model_object()->brim_points.empty()))
             && ! this->has_raft();
     }

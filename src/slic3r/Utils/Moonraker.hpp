@@ -13,6 +13,7 @@ namespace Slic3r {
 
 class DynamicPrintConfig;
 class Http;
+struct FlashforgeMaterialSlot;
 
 // Moonraker is the JSON / WebSocket gateway that ships in front of Klipper
 // (and on Klipper-API-compatible firmwares like the Prusa-Firmware-Buddy
@@ -47,6 +48,11 @@ public:
     const std::string& get_apikey() const { return m_apikey; }
     const std::string& get_cafile() const { return m_cafile; }
 
+    // Kobra Slicer, Strata (Klipper on the Creator 5 / 5 Pro): the heads as AFC reports them
+    // (lanes e0..e3 -> slot 1..4, material, colour, loaded), for the upload dialog's
+    // colour-to-slot mapping. False when the printer has no AFC.
+    bool fetch_afc_lanes(std::vector<FlashforgeMaterialSlot> &slots, wxString &msg) const;
+
 protected:
     std::string m_host;
     std::string m_apikey;
@@ -56,6 +62,10 @@ protected:
     void set_auth(Http &http) const;
     std::string make_url(const std::string &path) const;
     bool start_print(wxString &error_msg, const std::string &filename) const;
+    // Kobra Slicer: the upload dialog's ticks (levelling, timelapse, colour-to-slot mapping),
+    // sent to the printer just before the print starts, for that print only.
+    bool send_job_options(wxString &error_msg, const PrintHostUpload &upload_data) const;
+    bool send_gcode_script(wxString &error_msg, const std::string &script) const;
 };
 
 }

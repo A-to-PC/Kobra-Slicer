@@ -7979,6 +7979,17 @@ bool GCode::needs_retraction(const Polyline &travel, ExtrusionRole role, LiftTyp
     return true;
 }
 
+// Kobra Slicer (Jason, 19/12/2026): "tower on, stock setting, tower off, my extruder prime
+// settings". Tower on: the toolchange retraction Length and Extra length on restart, as stock.
+// Tower off: a toolchange parks 3 mm (stock retraction) and the pickup primes Prime after pickup
+// when that is set, else the same 3 (set_extruder()). The tower-on boxes are never read with the
+// tower off, so a value set for one mode cannot move the other.
+static constexpr double TOWER_OFF_PARK = 3.;
+template<class Config> static double tower_off_park_length(const Config &, unsigned int)
+{
+    return TOWER_OFF_PARK;
+}
+
 std::string GCode::retract(bool toolchange, bool is_last_retraction, LiftType lift_type, bool apply_instantly, ExtrusionRole role)
 {
     std::string gcode;
@@ -7986,10 +7997,17 @@ std::string GCode::retract(bool toolchange, bool is_last_retraction, LiftType li
     if (m_writer.filament() == nullptr)
         return gcode;
 
+    // Kobra Slicer: tower on, a toolchange retracts by the toolchange Length (stock). Tower off it
+    // parks TOWER_OFF_PARK (3 mm) whatever the tower-on boxes say. A 0.8 mm (object to object) park
+    // was tried on 19/12/2026 and dropped, as was no park at all (it oozed); Jason: back to 3 mm.
+    const bool   toolchange_length = toolchange;
+    const double tower_off_park    = toolchange && !m_config.enable_prime_tower ?
+                                         tower_off_park_length(m_config, m_writer.filament()->id()) : 0.;
+
     // wipe (if it's enabled for this extruder and we have a stored wipe path and no-zero wipe distance)
     if (FILAMENT_CONFIG(wipe) && m_wipe.has_path() && scale_(FILAMENT_CONFIG(wipe_distance)) > SCALED_EPSILON) {
-        Wipe::RetractionValues wipeRetractions = m_wipe.calculateWipeRetractionLengths(*this, toolchange);
-        gcode += toolchange ? m_writer.retract_for_toolchange(true,wipeRetractions.retractLengthBeforeWipe) : m_writer.retract(true, wipeRetractions.retractLengthBeforeWipe);
+        Wipe::RetractionValues wipeRetractions = m_wipe.calculateWipeRetractionLengths(*this, toolchange_length);
+        gcode += toolchange_length ? m_writer.retract_for_toolchange(true,wipeRetractions.retractLengthBeforeWipe) : m_writer.retract(true, wipeRetractions.retractLengthBeforeWipe);
         gcode += m_wipe.wipe(*this,wipeRetractions.retractLengthDuringWipe, toolchange, is_last_retraction);
     }
 
@@ -7999,7 +8017,19 @@ std::string GCode::retract(bool toolchange, bool is_last_retraction, LiftType li
         length is honored in case wipe path was too short.  */
     if ((!this->on_first_layer()  || this->config().bottom_surface_pattern != InfillPattern::ipHilbertCurve) &&
 	    (role != erTopSolidInfill || this->config().top_surface_pattern    != InfillPattern::ipHilbertCurve))
-        gcode += toolchange ? m_writer.retract_for_toolchange() : m_writer.retract();
+        gcode += toolchange_length ? m_writer.retract_for_toolchange(false, tower_off_park) : m_writer.retract();
+
+    // Tower off: a travel retraction between the pickup and the part must not drop the prime the
+    // pickup set. Put the held part back on top of whatever is retracted now.
+    if (toolchange)
+        m_toolchange_prime_extra = 0.;
+    else if (m_toolchange_prime_extra > EPSILON && m_writer.filament() != nullptr) {
+        Extruder &e = *m_writer.filament();
+        if (e.retracted() > EPSILON)
+            e.set_retracted(e.retracted(), m_toolchange_prime_extra);
+        else
+            e.set_retracted(m_toolchange_prime_extra, 0.);
+    }
 
     gcode += m_writer.reset_e();
     // Orca: check if should + can lift (roughly from SuperSlicer)
@@ -8401,17 +8431,13 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
     // state and let the unretract the extrusion path already emits - after the travel, after
     // the Z drop, immediately before the first extrusion move - put it in at the part.
     //
-    // Two independent per-extruder knobs feed the object-side prime:
-    //   park  = retract_length_toolchange -- the dock pull (anti-stringing). On a normal
-    //           pickup the writer still carries this head's park retraction from its last
-    //           dock, so the object restores exactly that; on a head's FIRST use it was
-    //           parked before the job began, this print never retracted it, so the writer
-    //           reads 0 and we fall back to the configured park. Either way the restore
-    //           equals the pull, so raising park for a stringy head never starves the part.
-    //   topup = toolchange_prime_length -- EXTRA filament pushed on top of the restore, to
-    //           replace ooze lost from the melt zone while parked. Default 0 == a balanced
-    //           park restore and nothing more (identical to the old default behaviour).
-    //   A printer that does not retract to park and sets no topup emits nothing.
+    // One retraction and one prime, never stacked (Kobra Slicer, tower off):
+    //   park  = 3 mm (tower_off_park_length), taken in retract(); never the tower-on Length.
+    //           On a normal pickup the writer still carries this head's park
+    //           from its last dock; on a head's FIRST use this print never parked it, so the
+    //           writer reads 0 and the configured park stands in.
+    //   prime = toolchange_prime_length when it is set (> 0), otherwise the same as the park.
+    //           It is the whole prime, never extra on top of a restore.
     //
     // The head the machine start gcode purged is the one exception. It reaches its first
     // pickup already full, so giving it a dose puts the lot on the end of the purge line.
@@ -8425,13 +8451,20 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
     }
 
     if (!purged_by_start_gcode && !m_config.enable_prime_tower && m_writer.filament() != nullptr) {
-        const double park    = m_config.retract_length_toolchange.get_at(new_filament_id);
-        const double topup   = m_config.toolchange_prime_length.get_at(new_filament_id);
+        // The same lookups retract() made for the park, so the prime matches it.
+        const double park    = tower_off_park_length(m_config, new_filament_id);
+        const double set     = m_config.toolchange_prime_length.get_at(new_filament_id);
         const double restore = first_use_of_filament ? park : m_writer.filament()->retracted();
-        if (restore > 0.)
-            m_writer.filament()->set_retracted(restore, topup);
-        else if (topup > 0.)
-            m_writer.filament()->set_retracted(topup, 0.); // no park to restore: top-up alone
+        const double prime   = set > 0. ? set : restore;
+        if (prime >= restore && restore > 0.)
+            m_writer.filament()->set_retracted(restore, prime - restore);
+        else if (prime > 0.)
+            m_writer.filament()->set_retracted(prime, 0.);
+        else
+            m_writer.filament()->set_retracted(0., 0.);
+        // Only a set Prime after pickup has an extra to hold; at 0 the prime is the restore,
+        // which a travel retraction puts back the same anyway.
+        m_toolchange_prime_extra = set > 0. ? std::max(0., prime - m_writer.filament()->retracted()) : 0.;
     }
 
     //Orca: tool changer or IDEX's firmware may change Z position, so we set it to unknown/undefined

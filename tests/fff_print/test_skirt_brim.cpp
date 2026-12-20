@@ -4,6 +4,10 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Geometry/ConvexHull.hpp"
+#include "libslic3r/Brim.hpp"
+#include "libslic3r/Layer.hpp"
+#include "libslic3r/Arrange.hpp"
+#include "libslic3r/ModelArrange.hpp"
 
 #include <boost/algorithm/string.hpp>
 
@@ -235,5 +239,170 @@ SCENARIO("Skirt and brim generation", "[SkirtBrim][NotWorking]") {
                 REQUIRE(skirt_length >= 500.0);
             }
         }
+    }
+}
+
+// Kobra Slicer smart auto brim.
+TEST_CASE("Auto brim width follows the bed contact", "[SkirtBrim][AutoBrim]") {
+    using Catch::Matchers::WithinAbs;
+    SECTION("34 mm sphere on a 5.3 mm contact gets the 20 mm that held on the printer") {
+        REQUIRE_THAT(auto_brim_width_from_contact(2.65, 34., 1.), WithinAbs(20., 0.5));
+    }
+    SECTION("A part no taller than its contact is wide gets none") {
+        REQUIRE(auto_brim_width_from_contact(10., 20., 1.) == 0.);
+        REQUIRE(auto_brim_width_from_contact(2.5, 2., 1.) == 0.);
+    }
+    SECTION("A smaller contact gets a wider brim") {
+        REQUIRE(auto_brim_width_from_contact(1.5, 34., 1.) > auto_brim_width_from_contact(2.65, 34., 1.));
+        REQUIRE(auto_brim_width_from_contact(2.65, 34., 1.) > auto_brim_width_from_contact(5., 34., 1.));
+    }
+    SECTION("A taller part on the same contact gets a wider brim") {
+        REQUIRE(auto_brim_width_from_contact(2.65, 60., 1.) > auto_brim_width_from_contact(2.65, 34., 1.));
+    }
+    SECTION("A higher material coefficient gets a wider brim") {
+        REQUIRE(auto_brim_width_from_contact(2.65, 34., 2.) > auto_brim_width_from_contact(2.65, 34., 1.));
+    }
+    SECTION("Past Orca's 18 mm cap, capped at 40 mm, never below 5 mm when given") {
+        REQUIRE(auto_brim_width_from_contact(1., 100., 1.) > 18.);
+        REQUIRE(auto_brim_width_from_contact(0.5, 1000., 2.) == 40.);
+        const double w = auto_brim_width_from_contact(20., 45., 1.);
+        REQUIRE((w == 0. || w >= 5.));
+    }
+}
+
+TEST_CASE("Auto brim on a sphere is wider than its contact patch", "[SkirtBrim][AutoBrim]") {
+    DynamicPrintConfig config = Slic3r::DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "initial_layer_print_height", 0.3 },
+        { "skirt_loops",                0 },
+        { "brim_type",                  "auto_brim" },
+        { "enable_support",             0 },
+    });
+    auto brim_reach_mm = [](Print& print) {
+        BoundingBox brim_bb;
+        for (const auto& pair : print.get_brimMap()) {
+            Polylines lines;
+            pair.second.collect_polylines(lines);
+            for (const Polyline& pl : lines) brim_bb.merge(get_extents(pl));
+        }
+        if (!brim_bb.defined) return 0.;
+        const BoundingBox obj_bb = get_extents(print.objects().front()->layers().front()->lslices);
+        return unscale<double>(brim_bb.size().x() - obj_bb.size().x()) / 2.;
+    };
+    SECTION("100 mm sphere standing on a small first-layer patch") {
+        Slic3r::Print print;
+        Slic3r::Test::init_and_process_print({TestMesh::sphere_50mm}, print, config);
+        const BoundingBox contact = get_extents(print.objects().front()->layers().front()->lslices);
+        INFO("contact " << unscale<double>(contact.size().x()) << " mm, brim reach " << brim_reach_mm(print) << " mm");
+        // Orca capped this at the contact's own size; the new rule goes well past it.
+        REQUIRE(brim_reach_mm(print) > unscale<double>(contact.size().x()) + 10.);
+        REQUIRE(brim_reach_mm(print) < 41.);
+    }
+    SECTION("20 mm cube is squat, no brim") {
+        Slic3r::Print print;
+        Slic3r::Test::init_and_process_print({TestMesh::cube_20x20x20}, print, config);
+        REQUIRE(brim_reach_mm(print) == 0.);
+    }
+}
+
+TEST_CASE("Arrange packs neighbouring brims to overlap", "[SkirtBrim][AutoBrim][Arrange]") {
+    using namespace Slic3r::arrangement;
+    using Catch::Matchers::WithinAbs;
+    DynamicPrintConfig config = Slic3r::DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "initial_layer_print_height", 0.3 },
+        { "skirt_loops",                0 },
+        { "brim_type",                  "auto_brim" },
+        { "brim_object_gap",            0 },
+        { "enable_support",             0 },
+    });
+    // A 5 x 5 x 40 mm post: tall on a small contact, so its Auto brim reaches well past its outline.
+    auto post = [] { TriangleMesh m = Slic3r::Test::mesh(TestMesh::cube_20x20x20); m.scale(Vec3f(0.25f, 0.25f, 2.f)); return m; };
+    auto half_width = [](const ArrangePolygon &ap) { return unscale<double>(get_extents(ap.poly.contour).size().x()) / 2.; };
+
+    SECTION("Auto: the packed outline is the brim the slicer prints, held back 1 mm") {
+        Slic3r::Print print;
+        Slic3r::Model model;
+        Slic3r::Test::init_print({post()}, print, model, config);
+        print.process();
+        BoundingBox brim_bb;
+        for (const auto &pair : print.get_brimMap()) {
+            Polylines lines;
+            pair.second.collect_polylines(lines);
+            for (const Polyline &pl : lines) brim_bb.merge(get_extents(pl));
+        }
+        REQUIRE(brim_bb.defined);
+        // Outermost brim line centre, plus half a line, is the brim's outer edge.
+        const double brim_edge = unscale<double>(brim_bb.size().x()) / 2. + 0.25;
+        const ArrangePolygon ap = get_instance_arrange_poly(model.objects.front()->instances.front(), config);
+        INFO("sliced brim edge " << brim_edge << " mm from centre, packed half width " << half_width(ap));
+        REQUIRE(ap.brim_width == 0.);
+        REQUIRE_THAT(half_width(ap), WithinAbs(brim_edge - 1., 0.6));
+    }
+
+    SECTION("Two posts arrange with their brims overlapping, parts apart") {
+        Slic3r::Model model;
+        ModelObject *obj = model.add_object();
+        obj->add_volume(post());
+        obj->add_instance();
+        obj->add_instance();
+        obj->ensure_on_bed();
+        ArrangePolygons items;
+        for (ModelInstance *inst : obj->instances) {
+            items.emplace_back(get_instance_arrange_poly(inst, config));
+            items.back().itemid = int(items.size()) - 1;
+        }
+        const double reach = half_width(items.front()) + 1.; // brim edge from centre
+        ArrangeParams params;
+        update_selected_items_inflation(items, &config, params);
+        arrange(items, BoundingBox({0, 0}, {scaled(256.), scaled(256.)}), params);
+        REQUIRE(items[0].is_arranged());
+        REQUIRE(items[1].is_arranged());
+        const Vec2crd dc  = items[0].translation - items[1].translation;
+        const Vec2d  d    = Vec2d(unscale<double>(dc.x()), unscale<double>(dc.y()));
+        const double gap  = std::max(std::abs(d.x()), std::abs(d.y())); // side by side along an axis
+        INFO("centres " << gap << " mm apart, brim edge " << reach << " mm from centre");
+        // Brims overlap by about 2 mm, so the centres sit two brim reaches apart less the overlap.
+        REQUIRE_THAT(gap, WithinAbs(2. * reach - 2., 0.5));
+        REQUIRE(gap > 5. + 2.);
+    }
+
+    SECTION("Fixed outer brim also joins") {
+        DynamicPrintConfig cfg = config;
+        cfg.set_deserialize_strict({ { "brim_type", "outer_only" }, { "brim_width", 5 } });
+        Slic3r::Model model;
+        ModelObject *obj = model.add_object();
+        obj->add_volume(post());
+        obj->add_instance();
+        obj->ensure_on_bed();
+        const ArrangePolygon ap = get_instance_arrange_poly(obj->instances.front(), cfg);
+        REQUIRE(ap.brim_width == 0.);
+        REQUIRE_THAT(half_width(ap), WithinAbs(2.5 + 5. - 1., 0.3));
+    }
+
+    SECTION("A per object skirt keeps its own room") {
+        DynamicPrintConfig cfg = config;
+        cfg.set_deserialize_strict({ { "brim_type", "outer_only" }, { "brim_width", 5 }, { "skirt_loops", 1 }, { "skirt_type", "perobject" } });
+        Slic3r::Model model;
+        ModelObject *obj = model.add_object();
+        obj->add_volume(post());
+        obj->add_instance();
+        obj->ensure_on_bed();
+        const ArrangePolygon ap = get_instance_arrange_poly(obj->instances.front(), cfg);
+        REQUIRE(ap.brim_width > 5.);
+        REQUIRE_THAT(half_width(ap), WithinAbs(2.5, 0.1));
+    }
+
+    SECTION("No brim, no change") {
+        DynamicPrintConfig cfg = config;
+        cfg.set_deserialize_strict({ { "brim_type", "no_brim" } });
+        Slic3r::Model model;
+        ModelObject *obj = model.add_object();
+        obj->add_volume(post());
+        obj->add_instance();
+        obj->ensure_on_bed();
+        const ArrangePolygon ap = get_instance_arrange_poly(obj->instances.front(), cfg);
+        REQUIRE(ap.brim_width == 1.);
+        REQUIRE_THAT(half_width(ap), WithinAbs(2.5, 0.1));
     }
 }

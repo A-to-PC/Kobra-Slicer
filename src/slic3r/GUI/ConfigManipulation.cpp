@@ -495,10 +495,11 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
         auto   support_style = config->opt_enum<SupportMaterialStyle>("support_style");
         std::set<int> enum_set_normal = { smsDefault, smsGrid, smsSnug };
         std::set<int> enum_set_tree   = { smsDefault, smsTreeSlim, smsTreeStrong, smsTreeHybrid, smsTreeOrganic };
-        auto &           set             = is_tree(support_type) ? enum_set_tree : enum_set_normal;
+        std::set<int> enum_set_sphere = { smsSphere }; // Kobra Slicer: Sphere/Ball type = Sphere/Ball style
+        auto &           set             = support_type == stSphere ? enum_set_sphere : is_tree(support_type) ? enum_set_tree : enum_set_normal;
         if (set.find(support_style) == set.end()) {
             DynamicPrintConfig new_conf = *config;
-            new_conf.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(smsDefault));
+            new_conf.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(support_type == stSphere ? smsSphere : smsDefault));
             apply(config, &new_conf);
         }
     }
