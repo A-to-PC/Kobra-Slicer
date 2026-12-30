@@ -155,6 +155,8 @@ template <size_t N> using Vec3dsEvent = ArrayEvent<Vec3d, N>;
 using HeightProfileSmoothEvent = Event<HeightProfileSmoothingParams>;
 
 wxDECLARE_EVENT(EVT_GLCANVAS_SCHEDULE_BACKGROUND_PROCESS, SimpleEvent);
+// Kobra: the dock corner tower was re-held after slicing; the G-code export carries on.
+wxDECLARE_EVENT(EVT_GLCANVAS_DOCK_TOWER_HELD, SimpleEvent);
 wxDECLARE_EVENT(EVT_GLCANVAS_RIGHT_CLICK, RBtnEvent);
 wxDECLARE_EVENT(EVT_GLCANVAS_PLATE_RIGHT_CLICK, RBtnPlateEvent);
 wxDECLARE_EVENT(EVT_GLCANVAS_REMOVE_OBJECT, SimpleEvent);

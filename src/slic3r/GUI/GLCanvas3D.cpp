@@ -1021,6 +1021,7 @@ void GLCanvas3D::SequentialPrintClearance::render()
 }
 
 wxDEFINE_EVENT(EVT_GLCANVAS_SCHEDULE_BACKGROUND_PROCESS, SimpleEvent);
+wxDEFINE_EVENT(EVT_GLCANVAS_DOCK_TOWER_HELD, SimpleEvent);
 wxDEFINE_EVENT(EVT_GLCANVAS_OBJECT_SELECT, SimpleEvent);
 wxDEFINE_EVENT(EVT_GLCANVAS_PLATE_NAME_CHANGE, SimpleEvent);
 wxDEFINE_EVENT(EVT_GLCANVAS_PLATE_SELECT, SimpleEvent);
@@ -2925,7 +2926,8 @@ void GLCanvas3D::reload_scene(bool refresh_immediately, bool force_full_scene_re
                     // would hang off. Moving it re-runs only the brim and G-code steps, not the tower.
                     if (tower_in_dock_corner(print_cfg)) {
                         BoundingBoxf foot; // footprint relative to (x, y), brim included
-                        if (current_print->is_step_done(psWipeTower) && current_print->wipe_tower_data().wipe_tower_mesh_data) {
+                        const bool sliced_tower = current_print->is_step_done(psWipeTower) && current_print->wipe_tower_data().wipe_tower_mesh_data;
+                        if (sliced_tower) {
                             const BoundingBox b = get_extents(current_print->wipe_tower_data().wipe_tower_mesh_data->bottom);
                             foot = BoundingBoxf(unscale(b.min), unscale(b.max));
                         } else {
@@ -2951,7 +2953,12 @@ void GLCanvas3D::reload_scene(bool refresh_immediately, bool force_full_scene_re
                                 proj_cfg.option<ConfigOptionFloats>("wipe_tower_y", true)->set_at(&wt_y_opt, plate_id, 0);
                                 x = float(nx);
                                 y = float(ny);
-                                post_event(SimpleEvent(EVT_GLCANVAS_SCHEDULE_BACKGROUND_PROCESS));
+                                // Jason, 20/12/2026: slicing "gets to generating gcode and self cancels".
+                                // After a slice the real tower is known and this move lands while the
+                                // G-code is being written; a plain re-schedule cancels that export and
+                                // nothing starts it again. So the Plater is told to carry on.
+                                post_event(SimpleEvent(sliced_tower ? EVT_GLCANVAS_DOCK_TOWER_HELD
+                                                                    : EVT_GLCANVAS_SCHEDULE_BACKGROUND_PROCESS));
                             }
                         }
                     }

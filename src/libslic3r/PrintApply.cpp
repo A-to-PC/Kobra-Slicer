@@ -1528,6 +1528,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         PrintObjectPtrs print_objects_new;
         print_objects_new.reserve(std::max(m_objects.size(), m_model.objects.size()));
         bool new_objects = false;
+        bool instances_moved = false;
         // Walk over all new model objects and check, whether there are matching PrintObjects.
         for (ModelObject *model_object : m_model.objects) {
             ModelObjectStatus &model_object_status = const_cast<ModelObjectStatus&>(model_object_status_db.reuse(*model_object));
@@ -1578,6 +1579,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     // The PrintObject already exists and the copies differ.
 					PrintBase::ApplyStatus status = (*it_old)->print_object->set_instances(std::move(new_instances.instances));
                     if (status != PrintBase::APPLY_STATUS_UNCHANGED) {
+                        instances_moved = true;
                         size_t extruder_num = new_full_config.option<ConfigOptionFloats>("nozzle_diameter")->size();
                         update_apply_status(status == PrintBase::APPLY_STATUS_INVALIDATED);
                     }
@@ -1607,6 +1609,14 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             print_regions_reshuffled = true;
         }
         print_object_status_db.clear();
+
+        // Tree Strata keeps clear of the other parts on the plate, so its support is made again when any part
+        // moves (30/12/2026).
+        if (instances_moved)
+            for (PrintObject *object : m_objects)
+                if (object->config().enable_support && is_tree(object->config().support_type) &&
+                    object->config().support_style == smsTreeStrata)
+                    update_apply_status(object->invalidate_step(posSupportMaterial));
 
         // BBS
         for (PrintObject* object : m_objects) {

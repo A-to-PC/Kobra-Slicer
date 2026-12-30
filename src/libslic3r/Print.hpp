@@ -1190,7 +1190,10 @@ private:
     std::vector<unsigned int> m_slice_used_filaments_first_layer;
 
     //BBS: plate's origin
-    Vec3d   m_origin;
+    // Kobra Slicer (30/12/2026): zero until set_plate_origin(). Eigen leaves a Vec3d uninitialised, so a Print that
+    // never had its plate origin set (the CLI tests) read whatever memory it got, and tree support clipped every
+    // area against a bed border moved to that garbage place (session re-slice tests failing at random).
+    Vec3d   m_origin { Vec3d::Zero() };
     //BBS: modified_count
     int     m_modified_count {0};
     //BBS

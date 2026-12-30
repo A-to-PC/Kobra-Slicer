@@ -193,8 +193,7 @@ struct SupportParameters {
             support_style = object_config.support_type == stSphere ? smsSnug : smsDefault;
         if (support_style != smsDefault) {
             if ((support_style == smsSnug || support_style == smsGrid) && is_tree(object_config.support_type)) support_style = smsDefault;
-            if ((support_style == smsTreeSlim || support_style == smsTreeStrong || support_style == smsTreeHybrid || support_style == smsTreeOrganic ||
-                 support_style == smsMangrove) &&
+            if ((support_style == smsTreeSlim || support_style == smsTreeStrong || support_style == smsTreeStrata || support_style == smsTreeHybrid || support_style == smsTreeOrganic) &&
                 !is_tree(object_config.support_type))
                 support_style = smsDefault;
         }

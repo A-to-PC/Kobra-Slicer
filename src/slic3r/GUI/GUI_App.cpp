@@ -3808,6 +3808,18 @@ void GUI_App::switch_printer_agent()
 
         // Auto-switch MachineObject
         select_machine(effective_agent_id);
+    } else if (effective_agent_id != BBL_PRINTER_AGENT_ID && m_device_manager) {
+        // Kobra Slicer: two printers on the same agent (K3M Strata and C5 Pro Strata are
+        // both Moonraker) never changed the agent, so the device page kept the old
+        // printer and filament sync refused with "not <printer>". Follow the preset's host.
+        const DynamicPrintConfig& cfg = preset_bundle->printers.get_edited_preset().config;
+        const std::string host = cfg.opt_string("print_host");
+        if (!host.empty()) {
+            const std::string dev_id = MachineObject::dev_id_from_address(host, cfg.opt_string("printhost_port"));
+            MachineObject* selected = m_device_manager->get_selected_machine();
+            if (!selected || selected->get_dev_id() != dev_id)
+                select_machine(effective_agent_id);
+        }
     }
 }
 

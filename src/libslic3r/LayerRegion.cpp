@@ -289,8 +289,9 @@ void detect_bridge_directions(
             }
         }
         Lines lines{to_lines(diff_pl(to_polylines(bridge.expolygon), expand(anchor_areas, float(SCALED_EPSILON))))};
-        auto [bridging_dir, unsupported_dist] = detect_bridging_direction(lines, to_polygons(bridge.expolygon));
-        bridge.angle = M_PI + std::atan2(bridging_dir.y(), bridging_dir.x());
+        // Kobra Slicer (30/12/2026): always the shortest run (was: fewest bridge ends in the air, which bridged some
+        // long strips along their length).
+        bridge.angle = shortest_bridge_angle({ bridge.expolygon });
 
         if constexpr (false) {
             coordf_t    stroke_width = scale_(0.06);

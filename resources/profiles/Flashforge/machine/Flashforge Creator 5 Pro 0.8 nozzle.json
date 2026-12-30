@@ -67,7 +67,7 @@
 		"0",
 		"0"
 	],
-	"machine_end_gcode": ";end_gcode\nG1 X150 Y150 E-1.2 F12000\nG1 Z180 F600",
+	"machine_end_gcode": ";end_gcode\nG1 X150 Y150 E-1.2 F12000\n{if max_layer_z < 180}G1 Z180 F600{else}G1 Z{min(max_layer_z + 10, printable_height)} F600{endif}",
 	"machine_load_filament_time": "0",
 	"machine_max_acceleration_e": [
 		"5000",

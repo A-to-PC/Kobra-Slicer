@@ -283,6 +283,7 @@ bool Moonraker::fetch_afc_lanes(std::vector<FlashforgeMaterialSlot> &slots, wxSt
     }
     if (lanes.empty())
         return false;
+    m_afc_lanes = lanes;
 
     std::string query = "printer/objects/query?";
     for (size_t i = 0; i < lanes.size(); ++i)
@@ -311,7 +312,7 @@ bool Moonraker::fetch_afc_lanes(std::vector<FlashforgeMaterialSlot> &slots, wxSt
 
 bool Moonraker::send_job_options(wxString &error_msg, const PrintHostUpload &upload_data) const
 {
-    // Only the C5 / C5 Pro upload dialog fills these; any other dialog sends nothing.
+    // Only the Strata upload dialog (C5 / C5 Pro, K3M) fills these; any other dialog sends nothing.
     const std::string leveling  = upload_data.extended("levelingBeforePrint");
     const std::string timelapse = upload_data.extended("timeLapseVideo");
     if (leveling.empty() && timelapse.empty())
@@ -322,9 +323,12 @@ bool Moonraker::send_job_options(wxString &error_msg, const PrintHostUpload &upl
     if (upload_data.extended("useMatlStation") == "1") {
         try {
             // Each file colour T<toolId> goes to the head in slot <slotId> (lane e<slotId-1>).
-            for (const auto &m : nlohmann::json::parse(upload_data.extended("materialMappings")))
-                script += "\nSET_MAP LANE=e" + std::to_string(m.at("slotId").get<int>() - 1) +
-                          " MAP=T" + std::to_string(m.at("toolId").get<int>());
+            for (const auto &m : nlohmann::json::parse(upload_data.extended("materialMappings"))) {
+                const int slot = m.at("slotId").get<int>();
+                const std::string lane = slot >= 1 && size_t(slot) <= m_afc_lanes.size() ? m_afc_lanes[slot - 1]
+                                                                                       : "e" + std::to_string(slot - 1);
+                script += "\nSET_MAP LANE=" + lane + " MAP=T" + std::to_string(m.at("toolId").get<int>());
+            }
         } catch (const std::exception &ex) {
             error_msg = _L("Could not read the colour-to-slot mapping.");
             BOOST_LOG_TRIVIAL(error) << get_name() << ": bad materialMappings: " << ex.what();

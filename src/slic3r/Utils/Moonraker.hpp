@@ -66,6 +66,8 @@ protected:
     // sent to the printer just before the print starts, for that print only.
     bool send_job_options(wxString &error_msg, const PrintHostUpload &upload_data) const;
     bool send_gcode_script(wxString &error_msg, const std::string &script) const;
+    // AFC lane names as the printer reported them (C5: e0.., K3M: lane1..), for SET_MAP.
+    mutable std::vector<std::string> m_afc_lanes;
 };
 
 }

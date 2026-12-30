@@ -652,7 +652,7 @@ public:
         m_support_material_closing_radius(params.support_closing_radius)
     {
         if (m_style == smsDefault) m_style = smsGrid;
-        if (std::set<SupportMaterialStyle>{smsTreeSlim, smsTreeStrong, smsTreeHybrid, smsTreeOrganic, smsMangrove}.count(m_style))
+        if (std::set<SupportMaterialStyle>{smsTreeSlim, smsTreeStrong, smsTreeHybrid, smsTreeOrganic, smsTreeStrata}.count(m_style))
             m_style = smsGrid;
         // Kobra Slicer: Sphere/Ball masts keep their own 6 x 3 mm shape (the grid snaps them to 2.9 mm cells).
         if (m_style == smsSphere) m_style = smsSnug;
@@ -749,10 +749,10 @@ public:
         switch (m_style) {
         case smsTreeSlim:
         case smsTreeStrong:
+        case smsTreeStrata:
         case smsTreeHybrid:
         case smsTreeOrganic:
         case smsSphere: // mapped to smsSnug in the constructor
-        case smsMangrove:
             assert(false);
             //[[fallthrough]];
             return Polygons();

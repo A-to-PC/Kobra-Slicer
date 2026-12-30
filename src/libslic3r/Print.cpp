@@ -2192,6 +2192,13 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
     auto is_print_object_the_same = [this](const PrintObject* object1, const PrintObject* object2) -> bool{
         if (object1->trafo().matrix() != object2->trafo().matrix())
             return false;
+        // Tree Strata support keeps clear of the parts around each object, which differ per object, so it is
+        // never shared (30/12/2026).
+        auto strata = [](const PrintObject *o) {
+            return o->config().enable_support && is_tree(o->config().support_type) && o->config().support_style == smsTreeStrata;
+        };
+        if (strata(object1) || strata(object2))
+            return false;
         const ModelObject* model_obj1 = object1->model_object();
         const ModelObject* model_obj2 = object2->model_object();
         if (model_obj1->volumes.size() != model_obj2->volumes.size())

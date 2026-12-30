@@ -180,10 +180,11 @@ enum SupportMaterialStyle {
     smsDefault, smsGrid, smsSnug, smsTreeOrganic, smsTreeSlim, smsTreeStrong, smsTreeHybrid,
     // Kobra Slicer: Sphere/Ball (Jason, 20/12/2026). Append only: the GUI indexes labels by enum int.
     smsSphere,
+    // Kobra Slicer: Tree Strata, built from Tree Strong as its own style (Jason, 28/12/2026).
+    smsTreeStrata,
     // New values must be appended at the tail: GUI style filters index
     // enum_values/enum_labels by the raw enum int (Tab.cpp), and the
     // serialization keys map must stay order-identical with this enum.
-    smsMangrove,
 };
 
 enum LongRectrationLevel

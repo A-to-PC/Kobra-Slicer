@@ -331,7 +331,7 @@ static t_config_enum_values s_keys_map_SupportMaterialStyle {
     { "tree_strong",    smsTreeStrong },
     { "tree_hybrid",    smsTreeHybrid },
     { "sphere",         smsSphere },
-    { "mangrove",       smsMangrove }
+    { "tree_strata",    smsTreeStrata }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SupportMaterialStyle)
 
@@ -6450,8 +6450,8 @@ void PrintConfigDef::init_fff_params()
                      "For tree support, slim and organic style will merge branches more aggressively and save "
                      "a lot of material (default organic), while hybrid style will create similar structure to normal support "
                      "under large flat overhangs.\n"
-                     "Mangrove Tree merges branches into a few thin trunks, "
-                     "designed to slip between narrow gaps and release cleanly from the part.");
+                     "Tree Strata stands every trunk on the bed, never on the model, never where the part closes "
+                     "around it, and each tree works one side of the model without crossing its middle.");
     def->enum_keys_map = &ConfigOptionEnum<SupportMaterialStyle>::get_enum_values();
     def->enum_values.push_back("default");
     def->enum_values.push_back("grid");
@@ -6461,7 +6461,7 @@ void PrintConfigDef::init_fff_params()
     def->enum_values.push_back("tree_strong");
     def->enum_values.push_back("tree_hybrid");
     def->enum_values.push_back("sphere");
-    def->enum_values.push_back("mangrove");
+    def->enum_values.push_back("tree_strata");
     def->enum_labels.push_back(L("Default (Grid/Organic)"));
     def->enum_labels.push_back(L("Grid"));
     def->enum_labels.push_back(L("Snug"));
@@ -6470,7 +6470,11 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Tree Strong"));
     def->enum_labels.push_back(L("Tree Hybrid"));
     def->enum_labels.push_back(L("Sphere/Ball"));
-    def->enum_labels.push_back(L("Mangrove Tree"));
+    // Kobra Slicer: Tree Strata, built from Tree Strong, alongside it (Jason, 28/12/2026: "I asked for tree
+    // strata to be built from tree strong not in place of"). Last, as labels follow the enum order.
+    // Design: doc/Tree-Strata-Plan.md.
+    // Listed as experimental (Jason, 30/12/2026, v1.4.0 release).
+    def->enum_labels.push_back(L("Tree Strata (experimental)"));
 
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionEnum<SupportMaterialStyle>(smsDefault));
@@ -8167,6 +8171,10 @@ void PrintConfigDef::handle_legacy(t_config_option_key &opt_key, std::string &va
     //BBS: handle legacy options
     if (opt_key == "curr_bed_type" && value == "SuperTack Plate") {
         value = "Supertack Plate";
+    } else if (opt_key == "support_style" && value == "mangrove") {
+        // Kobra Slicer: Mangrove Tree was removed 20/12/2026 (Jason: "remove mangrove and forget it for nw").
+        // A project saved with it opens as Tree Slim, the tree it was built on.
+        value = "tree_slim";
     } else if (opt_key == "enable_wipe_tower") {
         opt_key = "enable_prime_tower";
     } else if (opt_key == "wipe_tower_width") {
