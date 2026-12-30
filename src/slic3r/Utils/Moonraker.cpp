@@ -12,6 +12,8 @@
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/format.hpp"
 #include "Http.hpp"
+#include "Flashforge.hpp"
+#include <nlohmann/json.hpp>
 
 namespace pt = boost::property_tree;
 
@@ -215,6 +217,127 @@ bool Moonraker::start_print(wxString &error_msg, const std::string &filename) co
     return res;
 }
 
+bool Moonraker::send_gcode_script(wxString &error_msg, const std::string &script) const
+{
+    const char *name = get_name();
+    bool res = true;
+    auto url = make_url("printer/gcode/script");
+    const std::string body = nlohmann::json{{"script", script}}.dump();
+    BOOST_LOG_TRIVIAL(info) << boost::format("%1%: gcode/script: %2%") % name % script;
+
+    auto http = Http::post(std::move(url));
+    set_auth(http);
+    http.header("Content-Type", "application/json")
+        .set_post_body(body)
+        .on_complete([&](std::string body, unsigned status) {
+            BOOST_LOG_TRIVIAL(debug) << boost::format("%1%: gcode/script HTTP %2%: %3%") % name % status % body;
+        })
+        .on_error([&](std::string body, std::string error, unsigned status) {
+            BOOST_LOG_TRIVIAL(error) << boost::format("%1%: Error sending gcode/script: %2%, HTTP %3%, body: `%4%`")
+                % name % error % status % body;
+            res = false;
+            error_msg = format_error(body, error, status);
+        })
+#ifdef WIN32
+        .ssl_revoke_best_effort(m_ssl_revoke_best_effort)
+#endif
+        .perform_sync();
+    return res;
+}
+
+bool Moonraker::fetch_afc_lanes(std::vector<FlashforgeMaterialSlot> &slots, wxString &msg) const
+{
+    slots.clear();
+    const char *name = get_name();
+    std::vector<std::string> lanes;
+    bool ok = true;
+
+    auto get_json = [&](const std::string &path, nlohmann::json &out) {
+        bool got = false;
+        auto http = Http::get(make_url(path));
+        set_auth(http);
+        http.timeout_max(10)
+            .on_complete([&](std::string body, unsigned) {
+                try { out = nlohmann::json::parse(body); got = true; } catch (...) {}
+            })
+            .on_error([&](std::string body, std::string error, unsigned status) {
+                BOOST_LOG_TRIVIAL(warning) << boost::format("%1%: %2% failed: %3% HTTP %4%") % name % path % error % status;
+                msg = format_error(body, error, status);
+            })
+#ifdef WIN32
+            .ssl_revoke_best_effort(m_ssl_revoke_best_effort)
+#endif
+            .perform_sync();
+        return got;
+    };
+
+    nlohmann::json afc;
+    if (!get_json("printer/objects/query?AFC", afc))
+        return false;
+    try {
+        for (const auto &lane : afc.at("result").at("status").at("AFC").at("lanes"))
+            lanes.push_back(lane.get<std::string>());
+    } catch (...) {
+        msg = _L("The printer does not report its heads (no AFC).");
+        return false;
+    }
+    if (lanes.empty())
+        return false;
+    m_afc_lanes = lanes;
+
+    std::string query = "printer/objects/query?";
+    for (size_t i = 0; i < lanes.size(); ++i)
+        query += (i ? "&" : "") + std::string("AFC_lane%20") + lanes[i];
+    nlohmann::json st;
+    if (!get_json(query, st))
+        return false;
+
+    for (size_t i = 0; i < lanes.size(); ++i) {
+        FlashforgeMaterialSlot slot;
+        slot.slot_id = int(i) + 1;
+        try {
+            const auto &l = st.at("result").at("status").at("AFC_lane " + lanes[i]);
+            slot.has_filament   = l.value("load", false);
+            slot.material_name  = l.value("material", std::string());
+            slot.material_color = l.value("color", std::string());
+        } catch (...) {
+            ok = false;
+        }
+        slots.push_back(slot);
+    }
+    if (!ok)
+        msg = _L("Could not read every head from the printer.");
+    return ok;
+}
+
+bool Moonraker::send_job_options(wxString &error_msg, const PrintHostUpload &upload_data) const
+{
+    // Only the Strata upload dialog (C5 / C5 Pro, K3M) fills these; any other dialog sends nothing.
+    const std::string leveling  = upload_data.extended("levelingBeforePrint");
+    const std::string timelapse = upload_data.extended("timeLapseVideo");
+    if (leveling.empty() && timelapse.empty())
+        return true;
+
+    std::string script = "STRATA_JOB_OPTIONS LEVEL=" + std::string(leveling == "1" ? "1" : "0") +
+                         " TIMELAPSE=" + std::string(timelapse == "1" ? "1" : "0");
+    if (upload_data.extended("useMatlStation") == "1") {
+        try {
+            // Each file colour T<toolId> goes to the head in slot <slotId> (lane e<slotId-1>).
+            for (const auto &m : nlohmann::json::parse(upload_data.extended("materialMappings"))) {
+                const int slot = m.at("slotId").get<int>();
+                const std::string lane = slot >= 1 && size_t(slot) <= m_afc_lanes.size() ? m_afc_lanes[slot - 1]
+                                                                                       : "e" + std::to_string(slot - 1);
+                script += "\nSET_MAP LANE=" + lane + " MAP=T" + std::to_string(m.at("toolId").get<int>());
+            }
+        } catch (const std::exception &ex) {
+            error_msg = _L("Could not read the colour-to-slot mapping.");
+            BOOST_LOG_TRIVIAL(error) << get_name() << ": bad materialMappings: " << ex.what();
+            return false;
+        }
+    }
+    return send_gcode_script(error_msg, script);
+}
+
 bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, ErrorFn error_fn, InfoFn info_fn) const
 {
     //ORCA: POST /server/files/upload as multipart/form-data with:
@@ -313,6 +436,10 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
 
     if (upload_data.post_action == PrintHostPostUploadAction::StartPrint && !uploaded_path.empty()) {
         wxString start_msg;
+        if (!send_job_options(start_msg, upload_data)) {
+            error_fn(std::move(start_msg));
+            return false;
+        }
         if (!start_print(start_msg, uploaded_path)) {
             error_fn(std::move(start_msg));
             return false;

@@ -118,6 +118,45 @@ inline std::tuple<Vec2d, double> detect_bridging_direction(const Lines &floating
     return {result_dir, min_cost};
 };
 
+// Kobra Slicer (30/12/2026, Jason: "slicer needs to bridge on shortest run always"): the bridge line direction
+// (radians, in (0, PI]) whose lines across the area are shortest. Every whole degree is tried; the cost is the longest
+// single line, then the total length, so a long strip is always bridged across it, never along it, whichever of its
+// sides happen to be anchored (two near-identical parts of one plate were bridged one 14 mm across, one 183 mm along).
+inline double shortest_bridge_angle(const ExPolygons &area)
+{
+    if (area.empty())
+        return PI;
+    const BoundingBox bb   = get_extents(area);
+    const double      diag = (bb.max - bb.min).cast<double>().norm();
+    const coord_t     step = coord_t(std::max(double(scale_(0.2)), diag / 400.));
+    const double      tie  = double(scale_(0.05));
+    double best_angle = PI, best_max = std::numeric_limits<double>::max(), best_sum = best_max;
+    for (int deg = 1; deg <= 180; ++deg) {
+        const double a   = double(deg) * PI / 180.;
+        ExPolygons   rot = area;
+        for (ExPolygon &e : rot)
+            e.rotate(-a);
+        const BoundingBox rb = get_extents(rot);
+        Polylines lines;
+        for (coord_t y = rb.min.y() + step / 2; y < rb.max.y(); y += step)
+            lines.emplace_back(Point(rb.min.x() - 10, y), Point(rb.max.x() + 10, y));
+        double mx = 0., sum = 0.;
+        for (const Polyline &pl : intersection_pl(lines, rot)) {
+            const double l = pl.length();
+            mx = std::max(mx, l);
+            sum += l;
+        }
+        if (sum <= 0.)
+            continue;
+        if (mx < best_max - tie || (mx <= best_max + tie && sum < best_sum)) {
+            best_angle = a;
+            best_max   = mx;
+            best_sum   = sum;
+        }
+    }
+    return best_angle;
+}
+
 //return ideal bridge direction and unsupported bridge endpoints distance.
 inline std::tuple<Vec2d, double> detect_bridging_direction(const Polygons &to_cover, const Polygons &anchors_area)
 {

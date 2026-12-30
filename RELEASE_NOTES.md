@@ -1,5 +1,103 @@
 # Kobra Slicer — Release Notes
 
+## v1.4.0 - 30/12/2026
+
+New support styles built for the prints that beat the stock ones, bridges that always take the
+short way across, a send box for Strata printers, and a crash in tree support that came from
+upstream fixed.
+
+**What has been printed and what has not.** Sphere/Ball support, the send box tick boxes and the
+head matching have been used on real prints. Tree Strata has been printed in an earlier form;
+the version in this release has been sliced across 17 test models but not printed yet. The
+bridge change has been checked on a sliced file, not printed. Use them and report back: that is
+how they get finished.
+
+### Added
+
+**Tree Strata support (experimental).** A new tree style, built from Tree Strong and listed beside
+it in Support, Style as "Tree Strata (experimental)". Tree Strong is still there, unchanged.
+Tree Strata works to a different set of rules:
+
+- Every trunk starts on the bed. Nothing stands on the part.
+- Support never goes where the part closes in around it. If a piece of support could not slide
+  out sideways once printed, it is left out, so nothing gets trapped inside a lattice or a frame.
+- Each tree works one side of the part. Branches reach in from the outside and never cross the
+  middle to the far side.
+- Stems are as thin as their height and load allow, with a 0.8 mm minimum neck and a flared foot,
+  so they do not snap at the tip or fall over at the base.
+- Trees keep clear of the other parts on the plate, not just their own.
+- Support is held to at most half of the part's own filament, aiming for a quarter.
+
+On an airless ball that Tree Strong buried in more support than ball, Tree Strata uses about a
+quarter of the ball's filament. It uses the normal support settings (Z distance, interface
+layers, support filament, threshold angle) and has none of its own.
+
+**Sphere/Ball support.** Support, Type, Sphere/Ball. For balls and round parts standing on a small
+contact: a wide brim round the contact and three small masts under the ball, halfway between where
+it touches the bed and its widest point, with tops cupped to the ball. Works on solid and open
+(airless) balls. Printed on an airless ball with nothing moving.
+
+**Send box for Strata printers.** Sending to a Creator 5, Creator 5 Pro or Kobra 3 Max running
+Strata firmware now offers Levelling before print and Time-lapse for that job, plus which head or
+ACE lane each colour goes to. Both tick boxes are confirmed working on the Creator 5 Pro and the
+Kobra 3 Max.
+
+**Each colour gets its own head.** The send box used to match every colour to its nearest loaded
+head on its own, so two close colours (a lime silk and a plain green) could land on the same head
+and a blend of them printed as one colour. Heads are now handed out together, one colour each while
+they go round, as close a match as possible overall. If two colours still end up on one head, the
+box says so before the job goes, and you can send it anyway.
+
+**ACE Pro colour sync brings all four slots.** Filament sync in Colour only mode used to recolour
+only the filaments a project already had, so a fresh project got slot 1 and nothing else. Each
+loaded slot now adds a filament, so slot n stays filament n, using your own filament profile with
+the slot's colour.
+
+### Changed
+
+**Bridges take the shortest way across.** Every printer. The stock rule picked the direction with
+the fewest bridge ends left hanging, not the shortest lines, so a long narrow gap could be bridged
+along its length: on a Creator 5 Pro frame part that meant 183 mm bridge lines across a 13 mm gap.
+External bridges now go the way that gives the shortest longest line. A bridge angle you set still
+wins. Bridges over sparse infill were already right and are unchanged.
+
+**Smart auto brim.** The Auto brim width now comes from what actually touches the bed and how tall
+the part is. The old formula capped the brim at the size of the contact patch, so a part standing
+on a small dot got the least brim exactly when it needed the most. Auto arrange also packs
+neighbouring brims to overlap a little, so the plate's brims print as one sheet and no part can
+lift on its own.
+
+**Prime tower on or off.** With the prime tower on, tool changes behave exactly as stock. With it
+off, only the head's own park retraction and its prime after pickup are used.
+
+**Creator 5 and Creator 5 Pro profiles.**
+- The printer is told the layer number on every layer, so the screen shows layer progress.
+- Object labels are on in the process profiles, so a single object can be skipped mid-print.
+- C5 Pro end G-code on tall prints: the bed went to Z180 at the end, which on a print taller than
+  180 mm lifted the bed into the part. It now goes to Z180, or 10 mm above the top of the print
+  when that is higher.
+- With Print beside the docks and the prime tower both on, the tower sits in the back right corner
+  beside the docks, sized for every filament in the project.
+
+### Fixed
+
+**Tree support could crash the slicer.** All tree styles, every printer, inherited from upstream.
+When a branch was trimmed twice in the same pass, the second trim removed an entry that was no
+longer there and ran off the end of a list. Whether it happened came down to thread timing, so it
+crashed some slices and not others. An airless ball on Creator 5 Pro settings crashed about one run
+in seven before the fix; after it, it sliced 20 times in a row without one.
+
+**Slicing could cancel itself at "generating G-code"** when the prime tower was held in the dock
+corner. The tower move after slicing cancelled the export and nothing started it again.
+
+**Two Strata printers on one PC.** A Creator 5 Pro and a Kobra 3 Max both on Strata use the same
+connection type, and switching between their presets left the device page on the first printer,
+so filament sync refused with the wrong printer's name.
+
+**Command line slices could lose their tree support** at random: the plate position was never set
+in a slice that did not come from the main window. The main window always set it, so normal use
+was not affected.
+
 ## v1.3.0 - 13/12/2026
 
 Auto arrange that leaves room for the brim, a long standing fix to layer ordering with a prime

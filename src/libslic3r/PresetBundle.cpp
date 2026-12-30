@@ -3374,6 +3374,37 @@ unsigned int PresetBundle::sync_ams_list(std::vector<std::pair<DynamicPrintConfi
             }
         }
 
+        // Kobra Slicer: the ACE Pro is four rolls, four colours, used as such in multicolour
+        // prints. Colour only used to recolour just the filaments the project already had (a
+        // fresh single-nozzle project has one), so slots 2-4 never came across. Each loaded slot
+        // past the project's last filament now adds one, up to the last loaded slot, so slot n
+        // stays filament n (T n-1). It takes the project's last filament preset with the slot's
+        // colour: colour only never swaps the owner's profiles for built-in ones.
+        if (!(use_map && mapped_any)) {
+            size_t last_loaded = 0;
+            for (size_t i = 0; i < ams_filament_colors.size() && i < ams_infos.size(); i++)
+                if (ams_infos[i].valid && !ams_infos[i].is_placeholder && !ams_filament_colors[i].empty())
+                    last_loaded = i + 1;
+            auto exist_presets     = this->filament_presets;
+            auto exist_color_types = filament_color_type->values;
+            exist_color_types.resize(exist_colors.size(), exist_color_types.empty() ? std::string("1") : exist_color_types.back());
+            while (exist_colors.size() < last_loaded && !exist_presets.empty() &&
+                   exist_presets.size() < size_t(EnforcerBlockerType::ExtruderMax)) {
+                size_t i = exist_colors.size();
+                bool loaded = ams_infos[i].valid && !ams_infos[i].is_placeholder && !ams_filament_colors[i].empty();
+                exist_presets.push_back(exist_presets.back());
+                exist_colors.push_back(loaded ? ams_filament_colors[i] : exist_colors.back());
+                exist_color_types.push_back(loaded && i < ams_filament_color_types.size() && !ams_filament_color_types[i].empty() ?
+                                            ams_filament_color_types[i] : exist_color_types.back());
+                exist_multi_color_filment.push_back(loaded && i < ams_multi_color_filment.size() && !ams_multi_color_filment[i].empty() ?
+                                                    ams_multi_color_filment[i] : std::vector<std::string>{exist_colors.back()});
+            }
+            if (exist_presets.size() != this->filament_presets.size()) {
+                this->filament_presets      = exist_presets;
+                filament_color_type->values = exist_color_types;
+                filament_map->values.resize(exist_presets.size(), 1);
+            }
+        }
         filament_color->values = exist_colors;
         ams_multi_color_filment = exist_multi_color_filment;
         merge_info.merges.clear();
@@ -3891,6 +3922,19 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
 	out.apply(this->filaments.default_preset().config);
 	out.apply(this->printers.get_edited_preset().config);
     out.apply(this->project_config);
+
+    // Kobra Slicer: tower ON = stock (Jason, 19/12/2026: "tower on is stock not read any of
+    // the editable settings... tower on stock, tower off my settings"). The toolchange
+    // retraction Length and Extra length on restart are taken from the printer's stock
+    // (system) profile, never from the user's printer preset, and the settings page does
+    // not show them. Only the tower-on toolchange uses them; the tower-off toolchange
+    // (GCode.cpp) never reads them. A printer preset with no system profile behind it
+    // has no stock to take, and keeps its own values.
+    if (const Preset *stock = this->printers.get_selected_preset_parent(); stock != nullptr && stock->is_system) {
+        for (const char *key : { "retract_length_toolchange", "retract_restart_extra_toolchange" })
+            if (const ConfigOption *opt = stock->config.option(key); opt != nullptr)
+                out.set_key_value(key, opt->clone());
+    }
 
     // BBS
     size_t  num_filaments = this->filament_presets.size();

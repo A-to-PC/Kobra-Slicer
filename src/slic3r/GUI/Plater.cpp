@@ -86,6 +86,7 @@
 #include "GUI_Factories.hpp"
 #include "wxExtensions.hpp"
 #include "../Utils/PrintHost.hpp"
+#include "../Utils/Moonraker.hpp"
 #include "MainFrame.hpp"
 #include "format.hpp"
 #include "3DScene.hpp"
@@ -2152,7 +2153,10 @@ Sidebar::Sidebar(Plater *parent)
         // sync_ams_list() requires a Bambu MachineObject and silently no-ops for any other
         // printer -- route to the Anycubic sync instead when that's the configured printer.
         auto printer_cfg = wxGetApp().preset_bundle->printers.get_edited_preset().config;
-        if (boost::starts_with(printer_cfg.opt_string("printer_model"), "Anycubic"))
+        // A Kobra 3 Max on Strata (host type Moonraker) syncs through the Moonraker agent like
+        // the C5 Pro Strata; only a stock Anycubic printer uses Anycubic's own link (port 18910).
+        const bool on_moonraker = printer_cfg.option<ConfigOptionEnum<PrintHostType>>("host_type")->value == htMoonraker;
+        if (boost::starts_with(printer_cfg.opt_string("printer_model"), "Anycubic") && !on_moonraker)
             sync_ams_list_anycubic();
         else
             sync_ams_list();
@@ -3642,7 +3646,8 @@ void Sidebar::sync_ams_list(bool is_from_big_sync_btn)
             _L("Sync filaments with AMS"), wxOK);
         dlg.ShowModal();
     }
-    if (!sync_color_only) {
+    // Colour only can now add filaments for extra ACE slots (PresetBundle::sync_ams_list).
+    if (!sync_color_only || n != color_before_sync.size()) {
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "on_filament_count_change";
         wxGetApp().plater()->on_filament_count_change(n);
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "finish on_filament_count_change";
@@ -4474,6 +4479,9 @@ struct Plater::priv
 
     BackgroundSlicingProcess    background_process;
     bool suppressed_backround_processing_update { false };
+    // Kobra: the dock corner tower moved after a slice (EVT_GLCANVAS_DOCK_TOWER_HELD);
+    // the next update restarts the background process instead of reporting it cancelled.
+    bool restart_after_dock_tower_hold { false };
 
     // TODO: A mechanism would be useful for blocking the plater interactions:
     // objects would be frozen for the user. In case of arrange, an animation
@@ -5206,6 +5214,11 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
         // 3DScene events:
         view3D_canvas->Bind(EVT_GLCANVAS_SCHEDULE_BACKGROUND_PROCESS, [this](SimpleEvent&) {
             delayed_error_message.clear();
+            this->background_process_timer.Start(500, wxTIMER_ONE_SHOT);
+            });
+        view3D_canvas->Bind(EVT_GLCANVAS_DOCK_TOWER_HELD, [this](SimpleEvent&) {
+            delayed_error_message.clear();
+            this->restart_after_dock_tower_hold = true;
             this->background_process_timer.Start(500, wxTIMER_ONE_SHOT);
             });
         view3D_canvas->Bind(EVT_GLCANVAS_OBJECT_SELECT, &priv::on_object_select, this);
@@ -8152,7 +8165,7 @@ unsigned int Plater::priv::update_background_process(bool force_validation, bool
             notification_manager->close_notification_of_type(NotificationType::ValidateError);
             notification_manager->bbl_close_3mf_warn_notification();
 
-            if (invalidated != Print::APPLY_STATUS_UNCHANGED && background_processing_enabled())
+            if (invalidated != Print::APPLY_STATUS_UNCHANGED && (background_processing_enabled() || this->restart_after_dock_tower_hold))
                 return_state |= UPDATE_BACKGROUND_PROCESS_RESTART;
 
             // Pass a warning from validation and either show a notification,
@@ -8272,6 +8285,8 @@ unsigned int Plater::priv::update_background_process(bool force_validation, bool
 #endif
     }
 
+    // Kobra: the dock corner tower restart is used once.
+    this->restart_after_dock_tower_hold = false;
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(", Line %1%: exit, return_state=%2%")%__LINE__%return_state;
     return return_state;
 }
@@ -16295,6 +16310,13 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
         const auto* ff_code_opt         = physical_printer_config->option<ConfigOptionString>("printhost_apikey");
         const bool flashforge_local_api = host_type == htFlashforge && ff_serial_opt != nullptr && !ff_serial_opt->value.empty() &&
                                           ff_code_opt != nullptr && !ff_code_opt->value.empty();
+        // Kobra Slicer: a Creator 5 / 5 Pro on Strata (Klipper, reached through Moonraker) gets the same
+        // upload box as FlashForge's own firmware: Leveling before print, Time-lapse and the
+        // colour-to-head mapping (Jason, 19/12/2026). Moonraker sends the ticks just before the start.
+        // The Kobra 3 Max on Strata gets the same box (Jason, 28/12/2026): levelling, timelapse, ACE lanes.
+        const std::string printer_model  = preset_bundle->printers.get_edited_preset().config.opt_string("printer_model");
+        const bool strata_moonraker      = host_type == htMoonraker && (printer_model.find("Creator 5") != std::string::npos ||
+                                                                        printer_model.find("Kobra 3 Max") != std::string::npos);
 
         std::unique_ptr<PrintHostSendDialog> pDlg;
         if (host_type == htElegooLink) {
@@ -16311,22 +16333,29 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
                                                                  storage_paths, storage_names,
                                                                  config->get_bool("open_device_tab_post_upload"),
                                                                  upload_job.printhost.get());
-        } else if (flashforge_local_api) {
-            auto* flashforge_host = dynamic_cast<Flashforge*>(upload_job.printhost.get());
-            if (flashforge_host == nullptr) {
-                show_error(this, _L("Flashforge host is not available."), false);
-                return;
-            }
-
+        } else if (flashforge_local_api || strata_moonraker) {
+            Flashforge*                         flashforge_host = nullptr;
             std::vector<FlashforgeMaterialSlot> slots;
             bool                                supports_material_station = false;
-            {
+            if (flashforge_local_api) {
+                flashforge_host = dynamic_cast<Flashforge*>(upload_job.printhost.get());
+                if (flashforge_host == nullptr) {
+                    show_error(this, _L("Flashforge host is not available."), false);
+                    return;
+                }
                 wxBusyCursor wait;
                 wxString     msg;
                 if (!flashforge_host->fetch_material_slots(slots, &supports_material_station, msg)) {
                     show_error(this, msg.empty() ? _L("Unable to log in to the Flashforge printer.") : msg, false);
                     return;
                 }
+            } else if (auto* moonraker_host = dynamic_cast<Moonraker*>(upload_job.printhost.get()); moonraker_host != nullptr) {
+                // No AFC answer is not fatal: the box then shows levelling and timelapse only.
+                wxBusyCursor wait;
+                wxString     msg;
+                supports_material_station = moonraker_host->fetch_afc_lanes(slots, msg) && !slots.empty();
+                if (!supports_material_station)
+                    slots.clear();
             }
 
             std::vector<FilamentInfo> project_filaments;

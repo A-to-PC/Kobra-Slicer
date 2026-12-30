@@ -188,9 +188,12 @@ struct SupportParameters {
                                                                                                           std::numeric_limits<double>::max();
 
         support_style = object_config.support_style;
+        // Kobra Slicer: Sphere/Ball masts are snug columns (they keep their shape); the Sphere/Ball style only goes with its type.
+        if (object_config.support_type == stSphere || support_style == smsSphere)
+            support_style = object_config.support_type == stSphere ? smsSnug : smsDefault;
         if (support_style != smsDefault) {
             if ((support_style == smsSnug || support_style == smsGrid) && is_tree(object_config.support_type)) support_style = smsDefault;
-            if ((support_style == smsTreeSlim || support_style == smsTreeStrong || support_style == smsTreeHybrid || support_style == smsTreeOrganic) &&
+            if ((support_style == smsTreeSlim || support_style == smsTreeStrong || support_style == smsTreeStrata || support_style == smsTreeHybrid || support_style == smsTreeOrganic) &&
                 !is_tree(object_config.support_type))
                 support_style = smsDefault;
         }

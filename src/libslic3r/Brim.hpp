@@ -27,6 +27,13 @@ void make_brim(const Print& print, PrintTryCancel try_cancel,
 ExtrusionEntityCollection makeBrimInfill(const ExPolygons& singleBrimArea, const Print& print, const Polygons& islands_area);
 ExtrusionEntityCollection makeBrimInfillFromPlateCoordinates(const ExPolygons& singleBrimArea, const Print& print, const Polygons& islands_area);
 
+// Kobra Slicer: Auto brim width (mm) for a part of the given height (mm) standing on a contact of
+// the given radius (mm, the disc-equivalent of the first layer along its weakest axis).
+double auto_brim_width_from_contact(double contact_radius, double height, double adhesion);
+// The same for a first layer footprint (scaled ExPolygons). Arrange uses it to know how far each
+// part's Auto brim will reach before anything is sliced.
+double auto_brim_width_for_footprint(const ExPolygons &footprint, double height, double adhesion);
+
 // BBS: automatically make brim
 ExtrusionEntityCollection make_brim_auto(const Print &print, PrintTryCancel try_cancel, Polygons &islands_area);
 

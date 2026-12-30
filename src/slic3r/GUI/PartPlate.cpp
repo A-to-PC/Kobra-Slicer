@@ -74,6 +74,15 @@ std::array<unsigned char, 4>  PlateTextureForeground = {0x0, 0xae, 0x42, 0xff};
 namespace Slic3r {
 namespace GUI {
 
+const float DOCK_CORNER_TOWER_GAP = 5.f;
+
+bool tower_in_dock_corner(const DynamicPrintConfig &print_cfg)
+{
+    // option() rather than opt_bool(): a preset saved before this option existed has no entry.
+    const ConfigOptionBool *opt = print_cfg.option<ConfigOptionBool>("anchor_right_middle");
+    return opt != nullptr && opt->value;
+}
+
 class Bed3D;
 
 ColorRGBA PartPlate::SELECT_COLOR		= { 0.2666f, 0.2784f, 0.2784f, 1.0f }; //{ 0.4196f, 0.4235f, 0.4235f, 1.0f };
@@ -4244,7 +4253,18 @@ void PartPlateList::set_default_wipe_tower_pos_for_plate(int plate_idx, bool ini
     const ConfigOptionBool *wrapping_opt = dynamic_cast<const ConfigOptionBool *>(full_config.option("enable_wrapping_detection"));
     if (wrapping_opt) enable_wrapping = wrapping_opt->value;
     int nozzle_nums = wxGetApp().preset_bundle->get_printer_extruder_count();
-    Vec3d wipe_tower_size = part_plate->estimate_wipe_tower_size(print_cfg, w, v, nozzle_nums, init_pos ? 2 : 0, false, enable_wrapping);
+
+    // Kobra: "Print beside the docks" (Creator 5 Pro) puts the tower in the back right corner,
+    // next to the docks and out of the objects' way. A tower grows backwards from its front
+    // edge, so size it for every filament in the project rather than the two an empty plate
+    // assumes, or a four colour job would push it off the back of the plate.
+    const bool dock_corner = tower_in_dock_corner(print_cfg);
+    int        size_for    = init_pos ? 2 : 0;
+    if (dock_corner) {
+        const ConfigOptionStrings *colours = proj_cfg.option<ConfigOptionStrings>("filament_colour");
+        size_for = std::max(2, colours != nullptr ? int(colours->values.size()) : 2);
+    }
+    Vec3d wipe_tower_size = part_plate->estimate_wipe_tower_size(print_cfg, w, v, nozzle_nums, size_for, false, enable_wrapping);
 
     if (!init_pos && (is_approx(wipe_tower_size(0), 0.0) || is_approx(wipe_tower_size(1), 0.0))) {
         wipe_tower_size = part_plate->estimate_wipe_tower_size(print_cfg, w, v, nozzle_nums, 2, false, enable_wrapping);
@@ -4257,7 +4277,12 @@ void PartPlateList::set_default_wipe_tower_pos_for_plate(int plate_idx, bool ini
         brim_width = brim_opt->value;
         if (brim_width < 0) brim_width = WipeTower::get_auto_brim_by_height((float) wipe_tower_size.z());
     }
-    const float margin = WIPE_TOWER_MARGIN + brim_width;
+    const float margin = (dock_corner ? DOCK_CORNER_TOWER_GAP : WIPE_TOWER_MARGIN) + brim_width;
+    if (dock_corner) {
+        // Start past the back right corner: the clamp below pulls it in by its size plus the gap.
+        x = plate_bbox_x_max_local_coord;
+        y = plate_bbox_y_max_local_coord;
+    }
 
     // clamp wipe tower position within plate boundaries
     {

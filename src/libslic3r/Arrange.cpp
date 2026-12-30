@@ -98,9 +98,9 @@ void update_arrange_params(ArrangeParams& params, const DynamicPrintConfig* prin
 }
 
 void update_selected_items_inflation(ArrangePolygons& selected, const DynamicPrintConfig* print_cfg, ArrangeParams& params) {
-    // Objects used to be allowed to have overlapping brim. They are not any more: a brim, a set of
-    // mouse ears or a per object skirt is real plastic on the plate and two of them in the same
-    // place is a collision, not a saving. ap.brim_width carries that whole first layer allowance.
+    // ap.brim_width carries the whole first layer allowance. Kobra Slicer: where a brim is the
+    // outermost thing it is set so neighbouring brims overlap and print as one sheet; a per object
+    // skirt still gets room of its own (see get_instance_arrange_poly).
     Points      bedpts = get_shrink_bedpts(print_cfg, params);
     BoundingBox bedbb = Polygon(bedpts).bounding_box();
     // set obj distance for auto seq_print

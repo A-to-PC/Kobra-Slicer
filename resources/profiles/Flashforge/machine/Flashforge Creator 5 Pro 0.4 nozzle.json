@@ -60,14 +60,14 @@
 	"head_wrap_detect_zone": [],
 	"high_current_on_filament_swap": "0",
 	"host_type": "octoprint",
-	"layer_change_gcode": ";AFTER_LAYER_CHANGE\n;[layer_z]",
+	"layer_change_gcode": ";AFTER_LAYER_CHANGE\n;[layer_z]\nSET_PRINT_STATS_INFO TOTAL_LAYER=[total_layer_count] CURRENT_LAYER={layer_num + 1}",
 	"long_retractions_when_cut": [
 		"0",
 		"0",
 		"0",
 		"0"
 	],
-	"machine_end_gcode": ";end_gcode\nG1 X150 Y150 E-1.2 F12000\nG1 Z180 F600",
+	"machine_end_gcode": ";end_gcode\nG1 X150 Y150 E-1.2 F12000\n{if max_layer_z < 180}G1 Z180 F600{else}G1 Z{min(max_layer_z + 10, printable_height)} F600{endif}",
 	"machine_load_filament_time": "0",
 	"machine_max_acceleration_e": [
 		"5000",

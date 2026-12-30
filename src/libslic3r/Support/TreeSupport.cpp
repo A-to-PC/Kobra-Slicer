@@ -647,10 +647,21 @@ TreeSupport::TreeSupport(PrintObject& object, const SlicingParameters &slicing_p
         m_support_params.base_fill_pattern = ipLightning;
     diameter_angle_scale_factor              = std::clamp<double>(m_object_config->tree_support_branch_diameter_angle * M_PI / 180., 0., 0.5 * M_PI - EPSILON);
     is_slim                                  = is_tree_slim(support_type, m_support_params.support_style);
-    is_strong = is_tree(support_type) && m_support_params.support_style == smsTreeStrong;
+    // Kobra Slicer: Tree Strata is built from Tree Strong, so it keeps everything Strong does (is_strong)
+    // and adds its own rules (is_strata). Tree Strong itself is unchanged.
+    is_strata = is_tree(support_type) && m_support_params.support_style == smsTreeStrata;
+    is_strong = is_tree(support_type) && (m_support_params.support_style == smsTreeStrong || is_strata);
     base_radius                              = std::max(MIN_BRANCH_RADIUS, m_object_config->tree_support_branch_diameter.value / 2);
     // by default tree support needs no infill, unless it's tree hybrid which contains normal nodes.
     with_infill                              = support_pattern != smpNone && support_pattern != smpDefault;
+    if (is_strata) {
+        // Tree Strata trunks: a wall that follows the trunk's outline, filled inside (Jason, 20/12/2026: "grid
+        // infill, or what ever the fastest is, it is not for strength of weight but holding support"). Measured
+        // on the Airless Ball (21/12/2026): line 8h05m48s, rectilinear 8h11m52s, grid 8h23m20s, triangles
+        // 8h23m52s, support base 8h26m52s, so line.
+        with_infill = true;
+        m_support_params.base_fill_pattern = ipLine;
+    }
     m_machine_border.contour = get_bed_shape_with_excluded_area(*m_print_config);
     Vec3d plate_offset       = m_object->print()->get_plate_origin();
     // align with the centered object in current plate (may not be the 1st plate, so need to add the plate offset)
@@ -1601,7 +1612,7 @@ void TreeSupport::generate_toolpaths()
                         bool support_base_on_bed = (layer_id == 0 && m_raft_layers == 0);
                         Flow flow = support_base_on_bed ? m_support_params.first_layer_flow : support_flow;
                         bool need_infill = with_infill;
-                        if(m_object_config->support_base_pattern==smpDefault)
+                        if(m_object_config->support_base_pattern==smpDefault && !is_strata)
                             need_infill &= area_group.need_infill;
                         // Orca: Use rectilinear for support base on the bed
                         const InfillPattern base_fill_pattern = support_base_on_bed ? ipRectilinear : m_support_params.base_fill_pattern;
@@ -1630,7 +1641,8 @@ void TreeSupport::generate_toolpaths()
                                 // allow infill-only mode if support is thick enough (so min_wall_count is 0);
                                 // otherwise must draw 1 wall
                                 // Don't need extra walls if we have infill. Extra walls may overlap with the infills.
-                                size_t min_wall_count = offset(poly, -scale_(support_spacing * 1.5)).empty() ? 1 : 0;
+                                // Tree Strata: every trunk keeps its wall round the outline.
+                                size_t min_wall_count = (is_strata || offset(poly, -scale_(support_spacing * 1.5)).empty()) ? 1 : 0;
                                 make_perimeter_and_infill(base_dst, poly, std::max(min_wall_count, wall_count), flow,
                                     erSupportMaterial, filler_support.get(), support_density, false);
                             }
@@ -1741,6 +1753,105 @@ void TreeSupport::generate()
     create_tree_support_layers();
     m_ts_data = m_object->alloc_tree_support_preview_cache();
     m_ts_data->is_slim = is_slim;
+    if (is_strata) {
+        // Tree Strata, never closed in (Jason, 20/12/2026: support may stand under the part where it stays open
+        // to the outside, never where the part closes around it). Support is closed in where it cannot slide
+        // out sideways: every horizontal direction runs into the part on that layer or one below it. Under a
+        // bridge it slides out the open sides; inside the Airless Ball every way out crosses a spoke somewhere.
+        // Test aid: KOBRA_STRATA_TUNE="neck=0.8,stiff=0.2,flare_h=3,flare_k=0.5,band=4,taper=0.05" overrides the
+        // strength numbers for a test slice, so they can be measured without a rebuild. Off when unset.
+        if (const char *tune = std::getenv("KOBRA_STRATA_TUNE"); tune && *tune) {
+            std::string s(tune);
+            for (size_t p = 0; p < s.size();) {
+                size_t e = s.find(',', p); if (e == std::string::npos) e = s.size();
+                const std::string kv = s.substr(p, e - p); p = e + 1;
+                const size_t q = kv.find('='); if (q == std::string::npos) continue;
+                const std::string k = kv.substr(0, q); const double v = std::atof(kv.c_str() + q + 1);
+                if (k == "neck") strata_neck = v; else if (k == "stiff") strata_stiff = v; else if (k == "flare_h") strata_flare_h = v;
+                else if (k == "flare_k") strata_flare_k = v; else if (k == "band") strata_band_mm = v; else if (k == "taper") strata_taper = v;
+                else if (k == "clamp") strata_grow_clamp = v != 0;
+            }
+            BOOST_LOG_TRIVIAL(warning) << "Tree Strata tune: neck " << strata_neck << " stiff " << strata_stiff << " flare " << strata_flare_h
+                                       << "/" << strata_flare_k << " band " << strata_band_mm << " taper " << strata_taper;
+        }
+        // The part that can trap support at a layer: its outline on that layer and the layers up to
+        // strata_band_mm below (29/12/2026: was every layer down to the bed, which counted anything above a wider
+        // lower part, such as a figure's arms over her skirt, as trapped and left it with no support at all).
+        strata_below.assign(m_ts_data->m_layer_outlines.size(), StrataBelow());
+        BoundingBox model_box;
+        for (size_t i = 0; i < strata_below.size(); ++i) {
+            ExPolygons below = m_ts_data->m_layer_outlines[i];
+            const double top_z = m_object->get_layer(int(i))->print_z;
+            for (int j = int(i) - 1; j >= 0 && top_z - m_object->get_layer(j)->print_z <= strata_band_mm; --j)
+                append(below, m_ts_data->m_layer_outlines[j]);
+            below = union_ex(below);
+            strata_below[i].lines = to_lines(below);
+            strata_below[i].outline = below;
+            strata_below[i].tree  = AABBTreeLines::build_aabb_tree_over_indexed_lines(strata_below[i].lines);
+            strata_below[i].box   = get_extents(below);
+            model_box.merge(get_extents(m_object->get_layer(int(i))->lslices));
+        }
+        // The other parts on the plate, and the other copies of this part, are in the way too (30/12/2026: on Jason's
+        // C5 Pro frame plate a stiffer trunk from one frame piece grew 1.5 mm into the piece beside it; tree support
+        // only knew its own part). The support is made once and copied to every copy of this part, so it keeps
+        // clear of the others as seen from each copy.
+        m_ts_data->m_layer_neighbours.assign(m_ts_data->m_layer_outlines.size(), ExPolygons());
+        {
+            struct Other { const PrintObject *src; Point offset; };
+            std::vector<Other> others;
+            for (const PrintObject *o2 : m_object->print()->objects()) {
+                const PrintObject *src = o2->get_shared_object() ? o2->get_shared_object() : o2;
+                for (const PrintInstance &mine : m_object->instances())
+                    for (const PrintInstance &theirs : o2->instances())
+                        if (&mine != &theirs)
+                            others.push_back({ src, theirs.shift - mine.shift });
+            }
+            if (!others.empty())
+                tbb::parallel_for(size_t(0), m_ts_data->m_layer_outlines.size(), [&](size_t i) {
+                    const Layer   *layer  = m_object->get_layer(int(i));
+                    const coordf_t top    = layer->print_z;
+                    const coordf_t bottom = layer->print_z - layer->height;
+                    ExPolygons     near_parts;
+                    for (const Other &o : others) {
+                        const auto &ls = o.src->layers();
+                        auto it = std::lower_bound(ls.begin(), ls.end(), bottom + EPSILON, [](const Layer *l, coordf_t z) { return l->print_z < z; });
+                        for (; it != ls.end() && (*it)->print_z - (*it)->height < top - EPSILON; ++it)
+                            for (ExPolygon ex : (*it)->lslices) {
+                                ex.translate(o.offset);
+                                near_parts.emplace_back(std::move(ex));
+                            }
+                    }
+                    m_ts_data->m_layer_neighbours[i] = union_ex(near_parts);
+                });
+        }
+        // Branch thickness: the thinnest stem is one support line wide on each side.
+        {
+            coordf_t w = m_support_params.support_extrusion_width;
+            if (w <= 0)
+                w = Flow::auto_extrusion_width(frSupportMaterial,
+                    float(m_object->print()->config().nozzle_diameter.get_at(std::max(0, m_object_config->support_filament.value - 1))));
+            strata_min_radius = std::max(MIN_BRANCH_RADIUS, w);
+        }
+        // The trunk feet (brim) on the bed stay out of any room the bed layer closes around.
+        strata_bed_rooms.clear();
+        if (m_object->layer_count() > 0) {
+            const float gap = float(scale_(std::max(MIN_BRANCH_RADIUS, m_object_config->tree_support_branch_diameter.value / 2)));
+            for (const ExPolygon &closed : closing_ex(m_object->get_layer(0)->lslices, gap))
+                for (const Polygon &hole : closed.holes) {
+                    Polygon room = hole;
+                    room.make_counter_clockwise();
+                    strata_bed_rooms.emplace_back(std::move(room));
+                }
+        }
+        // One side per tree, never crossing the model's middle (Jason, 20/12/2026: "if supporting from the back
+        // branches can not cross the middle on the model towards the front"). The middle is the plane across the
+        // model's thinner side seen from above (front/back when it is as deep as it is wide).
+        if (model_box.defined) {
+            const Point size = model_box.size();
+            strata_axis      = size.x() < size.y() ? 0 : 1;
+            strata_mid       = (model_box.min(strata_axis) + model_box.max(strata_axis)) / 2;
+        }
+    }
     // // get the ring of outside plate
     // auto tmp= diff_ex(offset_ex(m_machine_border, scale_(100)), m_machine_border);
     // if (!tmp.empty()) m_ts_data->m_machine_border = tmp[0];
@@ -1750,32 +1861,230 @@ void TreeSupport::generate()
     m_object->print()->set_status(56, _u8L("Support: generate contact points"));
     generate_contact_points();
     profiler.stage_finish(STAGE_GENERATE_CONTACT_NODES);
+    size_t contacts = 0;
+    for (const auto &layer_nodes : contact_nodes) contacts += layer_nodes.size();
 
-    m_ts_data->layer_heights = plan_layer_heights();
+    // From the contact points to the finished support toolpaths.
+    auto build = [this]() {
+        m_ts_data->layer_heights = plan_layer_heights();
 
-    //Drop nodes to lower layers.
-    profiler.stage_start(STAGE_DROP_DOWN_NODES);
-    m_object->print()->set_status(60, _u8L("Generating support"));
-    drop_nodes();
-    profiler.stage_finish(STAGE_DROP_DOWN_NODES);
+        //Drop nodes to lower layers.
+        profiler.stage_start(STAGE_DROP_DOWN_NODES);
+        m_object->print()->set_status(60, _u8L("Generating support"));
+        drop_nodes();
+        profiler.stage_finish(STAGE_DROP_DOWN_NODES);
 
-    smooth_nodes();// , tree_support_3d_config);
+        smooth_nodes();// , tree_support_3d_config);
 
-    //Generate support areas.
-    profiler.stage_start(STAGE_DRAW_CIRCLES);
-    m_object->print()->set_status(65, _u8L("Generating support"));
-    draw_circles();
-    profiler.stage_finish(STAGE_DRAW_CIRCLES);
+        // Kobra Slicer test aid: KOBRA_STRATA_DUMP=<folder> writes every branch node (layer, place, radius,
+        // node below) to <folder>/<object>.nodes.csv, for measuring trunks off the slicer. Off when unset.
+        if (const char *dump_dir = std::getenv("KOBRA_STRATA_DUMP"); dump_dir && *dump_dir) {
+            std::string name = m_object->model_object()->name;
+            for (char &c : name) if (!isalnum((unsigned char)c)) c = '_';
+            if (FILE *f = std::fopen((std::string(dump_dir) + "/" + name + ".nodes.csv").c_str(), "w")) {
+                fprintf(f, "layer,print_z,obj_layer,x,y,radius,dist_mm_to_top,tips,id,child,type,distance_to_top,sharp_tail\n");
+                const Point shift = m_object->instances().front().shift;
+                for (size_t layer_nr = 0; layer_nr < contact_nodes.size(); ++layer_nr)
+                    for (const SupportNode *n : contact_nodes[layer_nr]) {
+                        if (!n) continue;
+                        const double pz = layer_nr < m_ts_data->layer_heights.size() ? m_ts_data->layer_heights[layer_nr].print_z : n->print_z;
+                        fprintf(f, "%zu,%.3f,%d,%.3f,%.3f,%.3f,%.3f,%.0f,%p,%p,%d,%d,%d\n", layer_nr, pz, n->obj_layer_nr,
+                                unscale_(n->position.x() + shift.x()), unscale_(n->position.y() + shift.y()), n->radius,
+                                n->dist_mm_to_top, double(n->strata_tips), (const void *)n, (const void *)n->child, int(n->type),
+                                n->distance_to_top, int(n->is_sharp_tail));
+                    }
+                fclose(f);
+            }
+        }
 
+        //Generate support areas.
+        profiler.stage_start(STAGE_DRAW_CIRCLES);
+        m_object->print()->set_status(65, _u8L("Generating support"));
+        draw_circles();
+        profiler.stage_finish(STAGE_DRAW_CIRCLES);
 
-
-    profiler.stage_start(STAGE_GENERATE_TOOLPATHS);
-    m_object->print()->set_status(70, _u8L("Generating support"));
-    generate_toolpaths();
-    profiler.stage_finish(STAGE_GENERATE_TOOLPATHS);
+        profiler.stage_start(STAGE_GENERATE_TOOLPATHS);
+        m_object->print()->set_status(70, _u8L("Generating support"));
+        generate_toolpaths();
+        profiler.stage_finish(STAGE_GENERATE_TOOLPATHS);
+    };
+    build();
+    if (is_strata)
+        strata_hold_ceiling(contacts, build);
+    if (const char *dump_dir = std::getenv("KOBRA_STRATA_DUMP"); dump_dir && *dump_dir) {
+        std::string name = m_object->model_object()->name;
+        for (char &c : name) if (!isalnum((unsigned char)c)) c = '_';
+        if (FILE *f = std::fopen((std::string(dump_dir) + "/" + name + ".stats.txt").c_str(), "w")) {
+            double model = 0., sup = 0.;
+            for (const Layer *layer : m_object->layers())
+                for (const LayerRegion *region : layer->regions())
+                    model += region->perimeters.total_volume() + region->fills.total_volume();
+            std::map<int, double> by_role;
+            std::function<void(const ExtrusionEntity *)> walk = [&](const ExtrusionEntity *e) {
+                if (auto *c = dynamic_cast<const ExtrusionEntityCollection *>(e)) { for (auto *x : c->entities) walk(x); }
+                else by_role[int(e->role())] += e->total_volume();
+            };
+            for (const SupportLayer *l : m_object->support_layers()) {
+                sup += l->support_fills.total_volume();
+                walk(&l->support_fills);
+            }
+            for (auto &[role, v] : by_role) fprintf(f, "role_%d_mm3 %.0f\n", role, v);
+            for (const SupportLayer *l : m_object->support_layers()) {
+                double lv = l->support_fills.total_volume();
+                if (lv > 0) {
+                    double mm3mm = l->support_fills.min_mm3_per_mm();
+                    fprintf(f, "layer z %.3f h %.3f mm3 %.1f min_mm3_per_mm %.4f\n", l->print_z, l->height, lv, mm3mm);
+                }
+            }
+            fprintf(f, "contacts %zu\nclosed_in_at_layer %d\nclosed_in_next %d\nno_buildplate %d\ninside_collision %d\nmodel_mm3 %.0f\nsupport_mm3 %.0f\n", contacts,
+                    int(strata_n_closed0), int(strata_n_closed1), int(strata_n_plate), int(strata_n_inside), model, sup);
+            fclose(f);
+        }
+    }
 
     profiler.stage_finish(STAGE_total);
     BOOST_LOG_TRIVIAL(info) << "tree support time " << profiler.report();
+}
+
+// Tree Strata: keep the `keep` most needed contact points. Most needed = sticks out furthest past the part's
+// layer under it, a flat overhang far out over air; a point on the edge of a gentle slope barely leaves the
+// layer below and goes first. Equal points: the lower one first (shorter trunk), then spread by position, so
+// two equal overhangs (a shelf each side of a wall) lose points evenly, not one side first. Same order every run.
+size_t TreeSupport::strata_keep_contacts(size_t keep)
+{
+    std::vector<std::vector<double>> out_by_layer(contact_nodes.size());
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, contact_nodes.size()), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_nr = range.begin(); layer_nr < range.end(); ++layer_nr) {
+            const std::vector<SupportNode*> &nodes = contact_nodes[layer_nr];
+            if (nodes.empty())
+                continue;
+            const ExPolygons &below = m_ts_data->m_layer_outlines[layer_nr];
+            const Lines       lines = to_lines(below);
+            const auto        tree  = AABBTreeLines::build_aabb_tree_over_indexed_lines(lines);
+            std::vector<double> &out = out_by_layer[layer_nr];
+            out.reserve(nodes.size());
+            for (const SupportNode *node : nodes) {
+                const Point &p = node->position;
+                double       d = std::numeric_limits<double>::max(); // nothing at all under it
+                if (!lines.empty()) {
+                    if (std::any_of(below.begin(), below.end(), [&p](const ExPolygon &e) { return e.contains(p); }))
+                        d = 0.;
+                    else {
+                        size_t  hit_idx;
+                        Vec2crd hit_point;
+                        d = std::sqrt(double(AABBTreeLines::squared_distance_to_indexed_lines<Line, AABBTreeIndirect::Tree<2, coord_t>, Vec2crd>(
+                            lines, tree, Vec2crd(p), hit_idx, hit_point)));
+                    }
+                }
+                out.push_back(d);
+            }
+        }
+    });
+
+    struct Ranked { double out; size_t layer; uint64_t spread; size_t idx; };
+    auto spread_of = [](const Point &p) {
+        uint64_t h = uint64_t(p.x()) * 0x9E3779B97F4A7C15ull ^ (uint64_t(p.y()) + 0x632BE59BD9B4E019ull);
+        h ^= h >> 31; h *= 0xBF58476D1CE4E5B9ull; h ^= h >> 29;
+        return h;
+    };
+    std::vector<Ranked> ranked;
+    for (size_t layer_nr = 0; layer_nr < out_by_layer.size(); ++layer_nr)
+        for (size_t i = 0; i < out_by_layer[layer_nr].size(); ++i)
+            ranked.push_back({ std::round(out_by_layer[layer_nr][i] / scale_(0.01)), layer_nr, spread_of(contact_nodes[layer_nr][i]->position), i });
+    const size_t total = ranked.size();
+    if (keep >= total)
+        return total;
+    std::sort(ranked.begin(), ranked.end(), [](const Ranked &a, const Ranked &b) {
+        if (a.out != b.out) return a.out > b.out;
+        if (a.layer != b.layer) return a.layer < b.layer;
+        if (a.spread != b.spread) return a.spread < b.spread;
+        return a.idx < b.idx;
+    });
+    std::vector<std::vector<char>> kept(contact_nodes.size());
+    for (size_t layer_nr = 0; layer_nr < contact_nodes.size(); ++layer_nr)
+        kept[layer_nr].assign(contact_nodes[layer_nr].size(), 0);
+    for (size_t i = 0; i < keep; ++i)
+        kept[ranked[i].layer][ranked[i].idx] = 1;
+    for (size_t layer_nr = 0; layer_nr < contact_nodes.size(); ++layer_nr) {
+        std::vector<SupportNode*> &nodes = contact_nodes[layer_nr];
+        size_t                     n     = 0;
+        for (size_t i = 0; i < nodes.size(); ++i)
+            if (kept[layer_nr][i])
+                nodes[n++] = nodes[i];
+        nodes.resize(n);
+    }
+    return total;
+}
+
+// Tree Strata support ceiling (Jason, 21/12/2026: "25% of model filament is max allowed to be used by support").
+// The part's own filament is known here (perimeters and infill are made before support). When the support
+// comes out over STRATA_SUPPORT_SHARE of it, it is rebuilt from fewer contact points, the most needed kept,
+// until it fits. More points kept = more support, so the right number is searched for between "too many"
+// and "fits", aiming just under the ceiling.
+void TreeSupport::strata_hold_ceiling(size_t contacts, const std::function<void()> &build)
+{
+    double model = 0.;
+    for (const Layer *layer : m_object->layers())
+        for (const LayerRegion *region : layer->regions())
+            model += region->perimeters.total_volume() + region->fills.total_volume();
+    const double budget = STRATA_SUPPORT_SHARE * model;
+    auto support_volume = [this]() {
+        double v = 0.;
+        for (const SupportLayer *l : m_object->support_layers())
+            v += l->support_fills.total_volume();
+        return v;
+    };
+    auto rebuild = [&](size_t keep) {
+        SupportLayerPtrs &layers = m_object->support_layers();
+        for (SupportLayer *l : layers)
+            delete l;
+        layers.clear();
+        m_ts_data->clear_nodes();
+        create_tree_support_layers();
+        generate_contact_points();
+        strata_keep_contacts(keep);
+        build();
+        return support_volume();
+    };
+
+    double vol = support_volume();
+    BOOST_LOG_TRIVIAL(info) << "Tree Strata ceiling: model " << model << " mm3, support " << vol << " mm3, allowed " << budget
+                            << " mm3, contact points " << contacts;
+    if (vol <= budget || contacts == 0)
+        return;
+
+    size_t lo = 0, hi = contacts, now = contacts;
+    double vol_lo = 0., vol_hi = vol;
+    int    same_side = 0, last_side = 0;
+    for (int run = 0; run < 8 && hi - lo > std::max<size_t>(1, contacts / 200); ++run) {
+        if (m_object->print()->canceled())
+            return;
+        size_t k;
+        if (same_side >= 2)
+            k = lo + (hi - lo) / 2; // guessing keeps landing on one side: halve instead
+        else {
+            const double t = (0.95 * budget - vol_lo) / std::max(vol_hi - vol_lo, 1e-9);
+            k = lo + size_t(std::max(0., t) * double(hi - lo));
+        }
+        k   = std::clamp(k, lo + 1, hi - 1);
+        now = k;
+        const double v = rebuild(k);
+        BOOST_LOG_TRIVIAL(info) << "Tree Strata ceiling: kept " << k << " of " << contacts << " contact points, support " << v << " mm3";
+        const int side = v <= budget ? -1 : 1;
+        same_side = side == last_side ? same_side + 1 : 1;
+        last_side = side;
+        if (v <= budget) {
+            lo = k; vol_lo = v;
+            if (v >= 0.9 * budget)
+                break;
+        } else {
+            hi = k; vol_hi = v;
+        }
+    }
+    if (now != lo) {
+        vol = rebuild(lo);
+        BOOST_LOG_TRIVIAL(info) << "Tree Strata ceiling: kept " << lo << " of " << contacts << " contact points, support " << vol << " mm3";
+    }
 }
 
 coordf_t TreeSupport::calc_branch_radius(coordf_t base_radius, size_t layers_to_top, size_t tip_layers, double diameter_angle_scale_factor)
@@ -1819,13 +2128,23 @@ coordf_t TreeSupport::calc_branch_radius(coordf_t base_radius, coordf_t mm_to_to
 
 coordf_t TreeSupport::calc_radius(coordf_t mm_to_top)
 {
+    if (is_strata)
+        return strata_radius(mm_to_top, 1.f);
     return calc_branch_radius(base_radius, mm_to_top, diameter_angle_scale_factor);
+}
+
+coordf_t TreeSupport::strata_radius(coordf_t mm_to_top, float tips) const
+{
+    const coordf_t top  = base_radius - mm_to_top; // acacia top: roof width at the tip, 45 degrees in to the stem
+    const coordf_t stem = std::max({ strata_neck, strata_min_radius * std::sqrt(std::max(1.f, tips)), mm_to_top * strata_taper,
+                                     strata_stiff * std::pow(std::max(0., double(mm_to_top)), 0.75) });
+    return std::clamp(std::max(top, stem), MIN_BRANCH_RADIUS, MAX_BRANCH_RADIUS);
 }
 
 coordf_t TreeSupport::get_radius(const SupportNode* node)
 {
     if (node->radius == 0)
-        node->radius = calc_radius(node->dist_mm_to_top);
+        node->radius = is_strata ? strata_radius(node->dist_mm_to_top, node->strata_tips) : calc_radius(node->dist_mm_to_top);
     return node->radius;
 }
 
@@ -2080,6 +2399,10 @@ void TreeSupport::draw_circles()
                                 collision = union_ex(collision, offset_ex(m_ts_data->m_layer_outlines[layer_id], scale_(top_z_distance)));
                             }
                         }
+                        // Tree Strata: the other parts on the plate are in the way too, feet (brim) included.
+                        if (obj_layer_nr < m_ts_data->m_layer_neighbours.size() && !m_ts_data->m_layer_neighbours[obj_layer_nr].empty())
+                            collision = union_ex(collision, offset_ex(m_ts_data->m_layer_neighbours[obj_layer_nr],
+                                                                      scale_((obj_layer_nr == 0) ? config.support_object_first_layer_gap : m_ts_data->m_xy_distance)));
                     }
                     return collision;
                 };
@@ -2112,6 +2435,9 @@ void TreeSupport::draw_circles()
                     else {
                         Polygon circle(branch_circle);
                         double  scale = node.radius / branch_radius;
+                        // Tree Strata: the trunk flares out at its foot, so it stands on the bed rather than on a point.
+                        if (is_strata && m_raft_layers == 0 && strata_flare_h > 0 && node.print_z < strata_flare_h)
+                            scale *= 1. + strata_flare_k * (1. - node.print_z / strata_flare_h);
                         double moveX = node.movement.x() / (scale * branch_radius_scaled);
                         double moveY = node.movement.y() / (scale * branch_radius_scaled);
                         //BOOST_LOG_TRIVIAL(debug) << format("scale,moveX,moveY: %.3f,%.3f,%.3f", scale, moveX, moveY);
@@ -2139,6 +2465,9 @@ void TreeSupport::draw_circles()
                                 circle = tmp[0];
                         }
                         area = avoid_object_remove_extra_small_parts(ExPolygon(circle), get_collision(node.is_sharp_tail && node.distance_to_top <= 0));
+                        // Tree Strata: a trunk's foot (brim) on the bed never reaches into a room the part closes in on.
+                        if (is_strata && obj_layer_nr == 0 && m_raft_layers == 0 && !strata_bed_rooms.empty())
+                            area = diff_ex(area, strata_bed_rooms);
                         // area = diff_clipped({ ExPolygon(circle) }, get_collision(node.is_sharp_tail && node.distance_to_top <= 0));
 
                         if (!area.empty()) has_circle_node = true;
@@ -2652,7 +2981,12 @@ void TreeSupport::drop_nodes()
 {
     const PrintObjectConfig &config = m_object->config();
     // Use Minimum Spanning Tree to connect the points on each layer and move them while dropping them down.
-    const coordf_t support_extrusion_width = m_support_params.support_extrusion_width;
+    coordf_t support_extrusion_width = m_support_params.support_extrusion_width;
+    // Tree Strata: with the support and line widths both on auto (0) every sideways step would be 0 and no
+    // branch could ever leave the part's footprint; use the auto width the print itself will use.
+    if (is_strata && support_extrusion_width <= 0)
+        support_extrusion_width = Flow::auto_extrusion_width(frSupportMaterial,
+            float(m_object->print()->config().nozzle_diameter.get_at(std::max(0, config.support_filament.value - 1))));
     const coordf_t layer_height = config.layer_height.value;
     const double angle = config.tree_support_branch_angle.value * M_PI / 180.;
     const int wall_count = std::max(1, config.tree_support_wall_count.value);
@@ -2661,10 +2995,34 @@ void TreeSupport::drop_nodes()
     const double max_move_distance2 = max_move_distance * max_move_distance;
     const size_t tip_layers = base_radius / layer_height; //The number of layers to be shrinking the circle to create a tip. This produces a 45 degree angle.
     const coordf_t radius_sample_resolution = m_ts_data->m_radius_sample_resolution;
-    const bool support_on_buildplate_only = config.support_on_build_plate_only.value;
+    // Tree Strata: "support from bed only" (Jason, 20/12/2026).
+    const bool support_on_buildplate_only = config.support_on_build_plate_only.value || is_strata;
     const size_t bottom_interface_layers = number_of_support_interface_bottom_layers(config);
     SupportNode::diameter_angle_scale_factor = diameter_angle_scale_factor;
     float        DO_NOT_MOVER_UNDER_MM       = is_slim ? 0 : 5;                     // do not move contact points under 5mm
+    // Tree Strata: is support at this spot closed in at that object layer? It is when no horizontal way out
+    // (32 directions) gets clear of the part on that layer and every layer under it.
+    auto strata_closed_in = [this](size_t obj_layer, const Point &pt) {
+        if (obj_layer >= strata_below.size() || strata_below[obj_layer].lines.empty()) return false;
+        const StrataBelow &below = strata_below[obj_layer];
+        const BoundingBox &box   = below.box;
+        if (!box.contains(pt)) return false; // the way straight away from the part is clear
+        // On (over) the part itself is a collision, which the branch avoidance handles; closed in means an open
+        // pocket the part walls in all round (29/12/2026: Elsa's chin and hair over her chest lost all support).
+        if (is_inside_ex(below.outline, pt)) return false;
+        const double len = 2. * box.size().cast<double>().norm();
+        for (int k = 0; k < 32; ++k) {
+            const double a   = 2. * M_PI * k / 32.;
+            const Point  end = pt + Point(coord_t(len * std::cos(a)), coord_t(len * std::sin(a)));
+            if (AABBTreeLines::get_intersections_with_line<false, Point, Line>(below.lines, below.tree, Line(pt, end)).empty())
+                return false;
+        }
+        return true;
+    };
+    // Tree Strata: two branches on opposite sides of the model's middle never join or pull on each other.
+    auto strata_opposite = [this](const SupportNode *a, const SupportNode *b) {
+        return is_strata && a->strata_side * b->strata_side < 0;
+    };
 
     auto get_max_move_dist = [this, &config, tan_angle, wall_count, support_extrusion_width](const SupportNode *node, int power = 1) {
         if (node->max_move_dist == 0) {
@@ -2775,8 +3133,22 @@ void TreeSupport::drop_nodes()
         {
             const SupportNode& node = *p_node;
 
+            if (is_strata) {
+                // Tree Strata: nothing stands where it is closed in.
+                if (strata_closed_in(obj_layer_nr, node.position)) {
+                    ++strata_n_closed0;
+                    unsupported_branch_leaves.push_front({ layer_nr, p_node });
+                    continue;
+                }
+                // The side of the middle a branch works is fixed once it is off the middle.
+                if (p_node->strata_side == 0) {
+                    const coord_t d = node.position(strata_axis) - strata_mid;
+                    if (std::abs(d) > scale_(0.05)) p_node->strata_side = d > 0 ? 1 : -1;
+                }
+            }
             if (support_on_buildplate_only && !node.to_buildplate) //Can't rest on model and unable to reach the build plate. Then we must drop the node and leave parts unsupported.
             {
+                ++strata_n_plate;
                 unsupported_branch_leaves.push_front({ layer_nr, p_node });
                 continue;
             }
@@ -2874,7 +3246,8 @@ void TreeSupport::drop_nodes()
                     }
                 } else if (neighbours.size() == 1 && vsize2_with_unscale(neighbours[0] - node.position) < get_max_move_dist(p_node, 2) &&
                            mst.adjacent_nodes(neighbours[0]).size() == 1 &&
-                           nodes_this_part[neighbours[0]]->type!=ePolygon) // We have just two nodes left, and they're very close, and the only neighbor is not ePolygon
+                           nodes_this_part[neighbours[0]]->type!=ePolygon && // We have just two nodes left, and they're very close, and the only neighbor is not ePolygon
+                           !strata_opposite(p_node, nodes_this_part[neighbours[0]]))
                 {
                     //Insert a completely new node and let both original nodes fade.
                     Point next_position = (node.position + neighbours[0]) / 2; //Average position of the two nodes.
@@ -2899,6 +3272,8 @@ void TreeSupport::drop_nodes()
                     SupportNode* next_node = m_ts_data->create_node(next_position, node_parent->distance_to_top + 1, obj_layer_nr_next,
                         node_parent->support_roof_layers_below - (node_parent->distance_to_top > 0 ? 1 : 0),
                         to_buildplate, node_parent, print_z_next, height_next);
+                    if (is_strata)
+                        next_node->radius = strata_radius(next_node->dist_mm_to_top, next_node->strata_tips);
                     get_max_move_dist(next_node);
                     m_ts_data->m_mutex.lock();
                     contact_nodes[layer_nr_next].push_back(next_node);
@@ -2915,6 +3290,7 @@ void TreeSupport::drop_nodes()
                         {
                             SupportNode* neighbour_node = nodes_this_part[neighbour];
                             if (neighbour_node->type == ePolygon) continue;
+                            if (strata_opposite(p_node, neighbour_node)) continue;
                             // only allow bigger node to merge smaller nodes. See STUDIO-6326
                             if(node.dist_mm_to_top < neighbour_node->dist_mm_to_top) continue;
 
@@ -2972,6 +3348,7 @@ void TreeSupport::drop_nodes()
                     {
                         if (support_on_buildplate_only)
                         {
+                            ++strata_n_inside;
                             unsupported_branch_leaves.push_front({ layer_nr, p_node });
                         }
                         else {
@@ -3003,6 +3380,7 @@ void TreeSupport::drop_nodes()
                         // do not move to the neighbor to be deleted
                         SupportNode *neighbour_node = nodes_this_part[neighbour];
                         if (!neighbour_node->valid) continue;
+                        if (strata_opposite(p_node, neighbour_node)) continue;
 
                         Point direction = neighbour - node.position;
                         // do not move to neighbor that's too far away (即使以最大速度移动，在接触热床之前都无法汇聚)
@@ -3040,6 +3418,20 @@ void TreeSupport::drop_nodes()
 #endif
                 coordf_t next_radius = calc_radius(node.dist_mm_to_top + height_next);
                 auto avoidance_next = get_avoidance(next_radius, obj_layer_nr_next);
+                // Tree Strata: the far side of the middle counts as blocked, so the way out found is the nearest one on
+                // this branch's own side (30/12/2026: Elsa's chin branch was steered across her middle, pinned on the
+                // middle line by the one-side rule and swallowed by her dress, though a way down her own side exists).
+                ExPolygons strata_far_side;
+                if (is_strata && node.strata_side != 0) {
+                    const coord_t keep = scale_(get_radius(p_node));
+                    const coord_t edge = strata_mid + node.strata_side * keep;
+                    const coord_t away = strata_mid - node.strata_side * scale_(10000.);
+                    Point a, b;
+                    a(strata_axis) = std::min(edge, away); b(strata_axis) = std::max(edge, away);
+                    a(1 - strata_axis) = -scale_(10000.); b(1 - strata_axis) = scale_(10000.);
+                    strata_far_side.emplace_back(Polygon({ a, Point(b(0), a(1)), b, Point(a(0), b(1)) }));
+                    avoidance_next = union_ex(avoidance_next, strata_far_side);
+                }
 
                 Point  to_outside         = projection_onto(avoidance_next, node.position);
                 Point  direction_to_outer = to_outside - node.position;
@@ -3053,7 +3445,9 @@ void TreeSupport::drop_nodes()
                     Point candidate_vertex = node.position;
                     const coordf_t max_move_between_samples = max_move_distance + radius_sample_resolution + EPSILON; // 100 micron extra for rounding errors.
                     // use get_collision instead of get_avoidance here (See STUDIO-4252)
-                    bool           is_outside               = move_out_expolys(get_collision(next_radius,obj_layer_nr_next), candidate_vertex, max_move_between_samples, max_move_between_samples);
+                    bool           is_outside               = move_out_expolys(strata_far_side.empty() ? get_collision(next_radius, obj_layer_nr_next) :
+                                                                                   union_ex(get_collision(next_radius, obj_layer_nr_next), strata_far_side),
+                                                                               candidate_vertex, max_move_between_samples, max_move_between_samples);
                     if (is_outside) {
                         direction_to_outer = candidate_vertex - node.position;
                         dist2_to_outer    = vsize2_with_unscale(direction_to_outer);
@@ -3083,6 +3477,14 @@ void TreeSupport::drop_nodes()
 
                 next_layer_vertex += movement;
 
+                // Tree Strata: no part of a branch crosses the model's middle to the other side, so trees from the two
+                // sides never touch there either.
+                if (is_strata && node.strata_side != 0) {
+                    const coord_t keep = scale_(get_radius(p_node));
+                    if ((next_layer_vertex(strata_axis) - strata_mid) * node.strata_side < keep)
+                        next_layer_vertex(strata_axis) = strata_mid + node.strata_side * keep;
+                }
+
                 if (group_index == 0 && 0) {
                     // Avoid collisions.
                     const coordf_t max_move_between_samples = get_max_move_dist(&node, 1) + radius_sample_resolution + EPSILON; // 100 micron extra for rounding errors.
@@ -3093,8 +3495,16 @@ void TreeSupport::drop_nodes()
                         if (is_outside) { next_layer_vertex = candidate_vertex; }
                     }
                 }
+                // Tree Strata: a branch that would step where it is closed in is removed whole.
+                if (is_strata && strata_closed_in(obj_layer_nr_next, next_layer_vertex)) {
+                    ++strata_n_closed1;
+                    std::scoped_lock lock(m_ts_data->m_mutex);
+                    unsupported_branch_leaves.push_front({ layer_nr, p_node });
+                    return;
+                }
                 auto              next_collision = get_collision(0, obj_layer_nr_next);
-                const bool   to_buildplate  = !is_inside_ex(m_ts_data->m_layer_outlines[obj_layer_nr_next], next_layer_vertex);
+                const bool   to_buildplate  = !is_inside_ex(m_ts_data->m_layer_outlines[obj_layer_nr_next], next_layer_vertex) &&
+                    (obj_layer_nr_next >= m_ts_data->m_layer_neighbours.size() || !is_inside_ex(m_ts_data->m_layer_neighbours[obj_layer_nr_next], next_layer_vertex));
                 SupportNode *     next_node     = m_ts_data->create_node(next_layer_vertex, node.distance_to_top + 1, obj_layer_nr_next,
                     node.support_roof_layers_below - (node.distance_to_top > 0 ? 1 : 0),
                     to_buildplate, p_node, print_z_next, height_next);
@@ -3102,6 +3512,12 @@ void TreeSupport::drop_nodes()
                 to_outside             = projection_onto(next_collision, next_node->position);
                 direction_to_outer     = to_outside - node.position;
                 double dist_to_outer   = unscale_(direction_to_outer.cast<double>().norm());
+                if (is_strata) {
+                    // Tree Strata: the acacia top narrows going down; a stem that must grow does not grow into the part.
+                    coordf_t r = strata_radius(next_node->dist_mm_to_top, next_node->strata_tips);
+                    if (r > node.radius && strata_grow_clamp) r = std::max(node.radius, std::min(r, dist_to_outer));
+                    next_node->radius = r;
+                } else
                 next_node->radius      = std::max(node.radius, std::min(next_node->radius, dist_to_outer));
                 get_max_move_dist(next_node);
                 m_ts_data->m_mutex.lock();
@@ -3134,6 +3550,10 @@ void TreeSupport::drop_nodes()
             SupportNode* i_node = entry.second;
             for (; i_node != nullptr; i_node = i_node->parent)
             {
+                // Kobra Slicer (30/12/2026): a node can reach this list twice (as a leaf and as a merged neighbour, or
+                // from two pruned branches). The second pass found it missing from its child's parents and erased end(),
+                // a memmove off the end of the vector (Airless Ball on C5 settings crashed about 1 run in 7).
+                if (i_node->is_processed) continue;
                 size_t i_layer = i_node->obj_layer_nr;
                 {
                     // update the parent-child chain
@@ -3146,7 +3566,9 @@ void TreeSupport::drop_nodes()
                     }
                     if (i_node->child) {
                         i_node->child->parent = i_node->parent;
-                        i_node->child->parents.erase(std::find(i_node->child->parents.begin(), i_node->child->parents.end(), i_node));
+                        auto it_self = std::find(i_node->child->parents.begin(), i_node->child->parents.end(), i_node);
+                        if (it_self != i_node->child->parents.end())
+                            i_node->child->parents.erase(it_self);
                         append(i_node->child->parents, i_node->parents);
                     }
                     i_node->is_processed = true;  // mark to be deleted later
@@ -3543,6 +3965,8 @@ void TreeSupport::generate_contact_points()
                     bool add_interface = area(overhang) > minimum_roof_area && !is_sharp_tail;
                     BoundingBox overhang_bounds = get_extents(overhang);
                     double      radius          = std::clamp(unscale_(overhang_bounds.radius()), MIN_BRANCH_RADIUS, base_radius);
+                    // Tree Strata: no contact narrower than the neck, so a small overhang (a finger) is not held on a pin.
+                    if (is_strata) radius = std::max(radius, strata_neck);
                     // add supports at corners for both auto and manual overhangs, github #2008
                     auto &points = overhang.contour.points;
                     int   nSize = points.size();
@@ -3749,6 +4173,8 @@ const ExPolygons& TreeSupportData::calculate_collision(const RadiusLayerPair& ke
     assert(key.layer_nr < m_layer_outlines.size());
 
     ExPolygons collision_areas = offset_ex(m_layer_outlines[key.layer_nr], scale_(key.radius+m_xy_distance));
+    if (key.layer_nr < m_layer_neighbours.size() && !m_layer_neighbours[key.layer_nr].empty())
+        collision_areas = union_ex(collision_areas, offset_ex(m_layer_neighbours[key.layer_nr], scale_(key.radius + m_xy_distance)));
     collision_areas = expolygons_simplify(collision_areas, scale_(m_radius_sample_resolution));
     // collision_areas.emplace_back(m_machine_border);
     const auto ret = m_collision_cache.insert({ key, std::move(collision_areas) });

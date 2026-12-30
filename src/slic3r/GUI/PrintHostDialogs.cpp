@@ -35,6 +35,7 @@
 #include "Widgets/CheckBox.hpp"
 #include "../Utils/AnycubicLink.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/SlotAssignment.hpp"
 #include "NotificationManager.hpp"
 #include "ExtraRenderers.hpp"
 #include "format.hpp"
@@ -964,29 +965,26 @@ void FlashforgePrintHostSendDialog::rebuild_mapping_rows()
 
 void FlashforgePrintHostSendDialog::auto_assign_mappings()
 {
-    for (size_t idx = 0; idx < m_project_filaments.size() && idx < m_mapping_rows.size(); ++idx) {
-        auto& filament = m_project_filaments[idx];
-        auto* card     = as_ff_map_widget(m_mapping_rows[idx].card);
+    // Kobra Slicer (Jason, 20/12/2026, "that is 3 wasted starts on this one so far"): hand the heads out together,
+    // one colour per head while they go round. Picking each colour's nearest head on its own put a lime silk and a
+    // plain green on the same green head, so every change between them did nothing and the blend never printed.
+    const size_t n = std::min(m_project_filaments.size(), m_mapping_rows.size());
+    std::vector<std::vector<long long>> cost(n, std::vector<long long>(m_slots.size(), -1));
+    for (size_t idx = 0; idx < n; ++idx) {
+        const wxColour filament_color = to_wx_colour(m_project_filaments[idx].color);
+        for (size_t s = 0; s < m_slots.size(); ++s)
+            if (m_slots[s].has_filament && slot_matches_filament(m_slots[s], m_project_filaments[idx]))
+                cost[idx][s] = color_distance_sq(filament_color, to_wx_colour(m_slots[s].material_color));
+    }
+    const std::vector<int> picked = Slic3r::assign_unique_slots(cost);
+
+    for (size_t idx = 0; idx < n; ++idx) {
+        auto* card = as_ff_map_widget(m_mapping_rows[idx].card);
         if (card == nullptr)
             continue;
 
-        const wxColour filament_color = to_wx_colour(filament.color);
-        const Slic3r::FlashforgeMaterialSlot* best_slot = nullptr;
-        long long best_distance = std::numeric_limits<long long>::max();
-
-        for (const auto& slot : m_slots) {
-            if (!slot.has_filament || !slot_matches_filament(slot, filament))
-                continue;
-
-            const long long distance = color_distance_sq(filament_color, to_wx_colour(slot.material_color));
-            if (best_slot == nullptr || distance < best_distance) {
-                best_slot = &slot;
-                best_distance = distance;
-            }
-        }
-
-        if (best_slot != nullptr)
-            card->set_slot_selection(best_slot->slot_id, to_wx_colour(best_slot->material_color));
+        if (picked[idx] >= 0)
+            card->set_slot_selection(m_slots[picked[idx]].slot_id, to_wx_colour(m_slots[picked[idx]].material_color));
         else
             card->reset_slot();
 
@@ -1059,7 +1057,9 @@ bool FlashforgePrintHostSendDialog::slot_matches_filament(const Slic3r::Flashfor
 
 bool FlashforgePrintHostSendDialog::validate_before_close()
 {
-    if (!m_use_material_station && m_project_filaments.size() > 1) {
+    // FlashForge's own firmware cannot print several materials without the IFS. Strata (no m_host,
+    // Moonraker) can: with the mapping off each file colour T<n> goes to head n, as sliced.
+    if (m_host != nullptr && !m_use_material_station && m_project_filaments.size() > 1) {
         show_error(this, _L("This plate uses multiple materials. Enable IFS and assign each tool to a printer slot."));
         return false;
     }
@@ -1085,6 +1085,29 @@ bool FlashforgePrintHostSendDialog::validate_before_close()
             show_error(this, _L("Each project material must match the material loaded in the selected IFS slot."));
             return false;
         }
+    }
+
+    // Kobra Slicer: two colours on one head means every change between them does nothing (a blend of the two
+    // prints as one colour). Say so before the job goes, and let the user send it anyway if that is what they want.
+    std::vector<int> slot_of_row;
+    for (const auto& row : m_mapping_rows)
+        slot_of_row.push_back(as_ff_map_widget(row.card)->selected_slot_id());
+    const auto shared = Slic3r::shared_slots(slot_of_row);
+    if (!shared.empty()) {
+        wxString lines;
+        for (const auto& [slot_id, rows] : shared) {
+            wxString colours;
+            for (int r : rows)
+                colours += (colours.empty() ? "" : ", ") + wxString::Format("%d", m_mapping_rows[r].tool_id + 1);
+            lines += "\n" + wxString::Format(_L("Colours %s all go to head %d."), colours, slot_id);
+        }
+        MessageDialog dlg(this,
+                          _L("More than one colour is going to the same head:") + lines + "\n\n" +
+                              _L("Tool changes between them will not happen, and a blend of them will print as one colour.") +
+                              "\n\n" + _L("Send it anyway?"),
+                          _L("Same head for two colours"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+        if (dlg.ShowModal() != wxID_YES)
+            return false;
     }
 
     return true;

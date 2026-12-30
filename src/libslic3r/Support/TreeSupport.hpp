@@ -1,5 +1,6 @@
 #ifndef TREESUPPORT_H
 #define TREESUPPORT_H
+#include <atomic>
 
 #include <forward_list>
 #include <unordered_set>
@@ -9,6 +10,7 @@
 #include "MinimumSpanningTree.hpp"
 #include "tbb/concurrent_unordered_map.h"
 #include "Flow.hpp"
+#include "AABBTreeLines.hpp"
 #include "PrintConfig.hpp"
 #include "Fill/Lightning/Generator.hpp"
 #include "TreeModelVolumes.hpp"
@@ -84,12 +86,15 @@ struct SupportNode
             if (radius == 0 && parent->radius>0)
                 radius = parent->radius + (dist_mm_to_top - parent->dist_mm_to_top) * diameter_angle_scale_factor;
             parent->child = this;
+            strata_tips = parent->strata_tips;
             for (auto& neighbor : parent->merged_neighbours) {
                 neighbor->child = this;
                 parents.push_back(neighbor);
+                strata_tips += neighbor->strata_tips;
             }
             is_sharp_tail = parent->is_sharp_tail;
             skin_direction = parent->skin_direction;
+            strata_side    = parent->strata_side;
         }
     }
 
@@ -133,6 +138,12 @@ struct SupportNode
      * branch.
      */
     Point skin_direction;
+
+    // Tree Strata: which side of the model's middle this branch works (+1 / -1, 0 = not decided yet).
+    // A tree works one side only and never crosses the middle (Jason, 20/12/2026).
+    signed char strata_side = 0;
+    // Tree Strata: how many tips this branch carries (its load); a branch's cross-section grows with it.
+    float       strata_tips = 1.f;
 
     /*!
      * \brief The number of support roof layers below this one.
@@ -321,6 +332,10 @@ public:
     // union contours of all layers below
     std::vector<ExPolygons> m_layer_outlines_below;
 
+    // Tree Strata: the other parts on the plate and the other copies of this part, per layer, in this part's own
+    // coordinates; empty for every other style (30/12/2026).
+    std::vector<ExPolygons> m_layer_neighbours;
+
     std::vector<double> m_max_move_distances;
 
     /*!
@@ -443,6 +458,32 @@ private:
     float        top_z_distance = 0.0;
 
     bool  is_strong = false;
+    // Tree Strata (Kobra Slicer, Jason 20/12/2026), its own style built from Tree Strong (28/12/2026):
+    // is_strong is set for both, is_strata only for Tree Strata.
+    bool  is_strata = false;
+    // Per object layer: the outline of the part on that layer and every layer under it (seen from above),
+    // as lines, with its bounding box. Support at a spot that cannot slide out sideways in any direction
+    // without hitting the part below it is closed in (trapped) and is not built.
+    struct StrataBelow {
+        Lines                             lines;
+        AABBTreeIndirect::Tree<2, coord_t> tree;
+        BoundingBox                       box;
+        ExPolygons                        outline;
+    };
+    std::vector<StrataBelow>                         strata_below;
+    // The rooms the part closes around on the bed layer (its holes, gaps narrower than a branch shut).
+    ExPolygons                                       strata_bed_rooms;
+    // The model's middle: the plane across its thinner horizontal side (axis 0 = X, 1 = Y) at strata_mid.
+    int     strata_axis = 1;
+    coord_t strata_mid  = 0;
+    // Support ceiling (Jason, 21/12/2026: "25% of model filament is max allowed to be used by support", then
+    // "make it 50%"): Tree Strata support may use at most this share of the part's own filament. One number,
+    // changed by Jason until he is happy with how well it supports (Strata has no settings of its own).
+    static constexpr double STRATA_SUPPORT_SHARE = 0.50;
+    // Keeps the `keep` most needed contact points, drops the rest; returns how many there were.
+    size_t strata_keep_contacts(size_t keep);
+    // Rebuilds the support with fewer contact points until it is under the ceiling.
+    void   strata_hold_ceiling(size_t contacts, const std::function<void()> &build);
     bool  is_slim                            = false;
     bool  with_infill                        = false;
 
@@ -510,6 +551,28 @@ private:
     // get unscaled radius(mm) of node based on the distance mm to top
     coordf_t calc_branch_radius(coordf_t base_radius, coordf_t mm_to_top, double diameter_angle_scale_factor, bool use_min_distance=true);
     coordf_t   calc_radius(coordf_t mm_to_top);
+    // Tree Strata branch radius: the acacia top (full roof width at the tip, narrowing at 45 degrees), then a
+    // stem as thin as one support line, grown by load (area adds up as tips join) and kept at least 1/10 of
+    // the branch length below the top wide, so it does not stand too slender to print.
+    coordf_t   strata_radius(coordf_t mm_to_top, float tips) const;
+    coordf_t   strata_min_radius = 0.4;
+    double     strata_taper      = 0.05;
+    // Tree Strata strength (29/12/2026, after a trunk fell over on the C5 Pro PETG frame and needle tips snapped
+    // under the Easter bunny's hands). Every stem: at least strata_neck wide (radius, mm) right up to its acacia
+    // top, and stiff for the length it carries: radius >= strata_stiff x (mm to the top)^0.75, which keeps
+    // L^3 / r^4 (how far a stem bends when the nozzle brushes its top) the same for every length.
+    double     strata_neck       = 0.8;
+    double     strata_stiff      = 0.2;
+    // Trunk foot: the stem flares out over the bottom strata_flare_h mm, to (1 + strata_flare_k) x at the bed.
+    double     strata_flare_h    = 3.0;
+    double     strata_flare_k    = 0.5;
+    // Closed in: support counts as trapped only by the part within strata_band_mm below its own height.
+    double     strata_band_mm    = 1.0;
+    // false: a stem grows to its full strength radius and the drawing clips it where the part is close (29/12/2026:
+    // with the old clamp a photo tree trunk stayed 0.7 mm thin for 68 mm against the frame). Test aid clamp=1.
+    bool       strata_grow_clamp = false;
+    // Test aid counters (written with KOBRA_STRATA_DUMP): branches removed by each rule.
+    std::atomic<int> strata_n_closed0{0}, strata_n_closed1{0}, strata_n_plate{0}, strata_n_inside{0};
     coordf_t get_radius(const SupportNode* node);
     ExPolygons get_avoidance(coordf_t radius, size_t obj_layer_nr);
     // layer's expolygon expanded by radius+m_xy_distance

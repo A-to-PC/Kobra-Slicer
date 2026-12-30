@@ -72,6 +72,12 @@ class GLCanvas3D;
 struct Camera;
 class PartPlateList;
 
+// Kobra: with "Print beside the docks" on (Creator 5 Pro), the prime tower lives in the back right
+// corner, this far (mm) from the back and right edges counting its brim, and is pushed back on to
+// the plate whenever it outgrows that spot.
+extern const float DOCK_CORNER_TOWER_GAP;
+bool tower_in_dock_corner(const DynamicPrintConfig &print_cfg);
+
 using GCodeResult = GCodeProcessorResult;
 
 class PartPlate : public ObjectBase

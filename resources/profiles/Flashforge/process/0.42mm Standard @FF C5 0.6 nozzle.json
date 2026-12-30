@@ -2,6 +2,8 @@
 	"type": "process",
 	"name": "0.42mm Standard @FF C5 0.6 nozzle",
 	"inherits": "0.20mm Standard @Flashforge AD5M Pro 0.4 Nozzle",
+	"exclude_object": "1",
+	"gcode_label_objects": "1",
 	"from": "system",
 	"setting_id": "nl91C8p94E4lZpC4",
 	"instantiation": "true",
